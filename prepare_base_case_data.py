@@ -101,57 +101,83 @@ def get_interpolation_indices(ds, target_shape=(32, 32)):
     
     return indices, target_shape
 
+# ─── Channel Definitions ─────────────────────────────────────────────────────
+# Mapping from FogNet channel names to actual Zarr variable names
+# Based on the confirmed 101-variable list from the Zarr store
+VAR_MAPPING = OrderedDict([
+    # Surface / 2D vars
+    ('u10',   '10u'),
+    ('v10',   '10v'),
+    ('d2m',   '2d'),
+    ('t2m',   '2t'),
+    ('lsm',   'lsm'),
+    ('msl',   'msl'),
+    ('skt',   'skt'),
+    ('sp',    'sp'),
+    ('tcwv',  'tcw'),
+    ('tp',    'tp'),
+    # Pressure level variables — only levels present in Zarr: 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100
+    ('t1000',   't_1000'), ('t925',  't_925'),  ('t850',  't_850'),
+    ('t700',    't_700'),  ('t600',  't_600'),  ('t500',  't_500'),
+    ('t400',    't_400'),  ('t300',  't_300'),  ('t250',  't_250'),
+    ('t200',    't_200'),  ('t150',  't_150'),  ('t100',  't_100'),
+    
+    ('u1000',   'u_1000'), ('u925',  'u_925'),  ('u850',  'u_850'),
+    ('u700',    'u_700'),  ('u600',  'u_600'),  ('u500',  'u_500'),
+    ('u400',    'u_400'),  ('u300',  'u_300'),  ('u250',  'u_250'),
+    ('u200',    'u_200'),  ('u150',  'u_150'),  ('u100',  'u_100'),
+
+    ('v1000',   'v_1000'), ('v925',  'v_925'),  ('v850',  'v_850'),
+    ('v700',    'v_700'),  ('v600',  'v_600'),  ('v500',  'v_500'),
+    ('v400',    'v_400'),  ('v300',  'v_300'),  ('v250',  'v_250'),
+    ('v200',    'v_200'),  ('v150',  'v_150'),  ('v100',  'v_100'),
+
+    ('q1000',   'q_1000'), ('q925',  'q_925'),  ('q850',  'q_850'),
+    ('q700',    'q_700'),  ('q600',  'q_600'),  ('q500',  'q_500'),
+    ('q400',    'q_400'),  ('q300',  'q_300'),  ('q250',  'q_250'),
+    ('q200',    'q_200'),  ('q150',  'q_150'),  ('q100',  'q_100'),
+
+    ('w1000',   'w_1000'), ('w925',  'w_925'),  ('w850',  'w_850'),
+    ('w700',    'w_700'),  ('w600',  'w_600'),  ('w500',  'w_500'),
+    ('w400',    'w_400'),  ('w300',  'w_300'),  ('w250',  'w_250'),
+    ('w200',    'w_200'),  ('w150',  'w_150'),  ('w100',  'w_100'),
+
+    ('z1000',   'z_1000'), ('z925',  'z_925'),  ('z850',  'z_850'),
+    ('z700',    'z_700'),  ('z600',  'z_600'),  ('z500',  'z_500'),
+    ('z400',    'z_400'),  ('z300',  'z_300'),  ('z250',  'z_250'),
+    ('z200',    'z_200'),  ('z150',  'z_150'),  ('z100',  'z_100'),
+    ('z',       'z'),
+])
+
+_LEVELS = [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100]
+def _levels(prefix):
+    return [f"{prefix}{lev}" for lev in _LEVELS]
+
+# Physically motivated, non-overlapping channel groups (keys of VAR_MAPPING),
+# adapted from FogNet's Physical_G1-G4 (src/utils.py) to the ERA5 variables available.
+#   G1 Dynamics:            10 m wind + U/V on all levels            (FRICV has no ERA5 equivalent)
+#   G2 Moisture:            specific humidity on all levels          (TKE has no ERA5 equivalent)
+#   G3 Thermodynamics:      2 m temperature/dewpoint + T on levels   (RH not derived)
+#   G4 Vertical/stability:  vertical velocity + geopotential         (z stands in for LCL/VIS)
+#   Mixed:                  remaining surface diagnostics
+PHYSICAL_GROUPS = OrderedDict([
+    ('PhG1',  ['u10', 'v10'] + _levels('u') + _levels('v')),
+    ('PhG2',  _levels('q')),
+    ('PhG3',  ['t2m', 'd2m'] + _levels('t')),
+    ('PhG4',  _levels('w') + _levels('z') + ['z']),
+    ('MIXED', ['lsm', 'msl', 'skt', 'sp', 'tcwv', 'tp']),
+])
+# The SST branch receives skin temperature, ERA5's closest analogue to SST.
+SST_VAR = 'skt'
+
+_all_group_vars = [v for vs in PHYSICAL_GROUPS.values() for v in vs]
+assert len(_all_group_vars) == len(set(_all_group_vars)), "Channel groups overlap"
+assert set(_all_group_vars) == set(VAR_MAPPING), "Channel groups do not cover VAR_MAPPING exactly"
+
 # ─── Feature Extraction ──────────────────────────────────────────────────────
 def extract_features(ds_slice, indices, target_shape=(32, 32)):
     """Extract spatial feature cubes from Zarr slice and interpolate to 32x32."""
     
-    # Mapping from FogNet channel names to actual Zarr variable names
-    # Based on the confirmed 101-variable list from the Zarr store
-    var_mapping = OrderedDict([
-        # Surface / 2D vars
-        ('u10',   '10u'),
-        ('v10',   '10v'),
-        ('d2m',   '2d'),
-        ('t2m',   '2t'),
-        ('lsm',   'lsm'),
-        ('msl',   'msl'),
-        ('skt',   'skt'),
-        ('sp',    'sp'),
-        ('tcwv',  'tcw'),
-        ('tp',    'tp'),
-        # Pressure level variables — only levels present in Zarr: 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100
-        ('t1000',   't_1000'), ('t925',  't_925'),  ('t850',  't_850'),
-        ('t700',    't_700'),  ('t600',  't_600'),  ('t500',  't_500'),
-        ('t400',    't_400'),  ('t300',  't_300'),  ('t250',  't_250'),
-        ('t200',    't_200'),  ('t150',  't_150'),  ('t100',  't_100'),
-        
-        ('u1000',   'u_1000'), ('u925',  'u_925'),  ('u850',  'u_850'),
-        ('u700',    'u_700'),  ('u600',  'u_600'),  ('u500',  'u_500'),
-        ('u400',    'u_400'),  ('u300',  'u_300'),  ('u250',  'u_250'),
-        ('u200',    'u_200'),  ('u150',  'u_150'),  ('u100',  'u_100'),
-
-        ('v1000',   'v_1000'), ('v925',  'v_925'),  ('v850',  'v_850'),
-        ('v700',    'v_700'),  ('v600',  'v_600'),  ('v500',  'v_500'),
-        ('v400',    'v_400'),  ('v300',  'v_300'),  ('v250',  'v_250'),
-        ('v200',    'v_200'),  ('v150',  'v_150'),  ('v100',  'v_100'),
-
-        ('q1000',   'q_1000'), ('q925',  'q_925'),  ('q850',  'q_850'),
-        ('q700',    'q_700'),  ('q600',  'q_600'),  ('q500',  'q_500'),
-        ('q400',    'q_400'),  ('q300',  'q_300'),  ('q250',  'q_250'),
-        ('q200',    'q_200'),  ('q150',  'q_150'),  ('q100',  'q_100'),
-
-        ('w1000',   'w_1000'), ('w925',  'w_925'),  ('w850',  'w_850'),
-        ('w700',    'w_700'),  ('w600',  'w_600'),  ('w500',  'w_500'),
-        ('w400',    'w_400'),  ('w300',  'w_300'),  ('w250',  'w_250'),
-        ('w200',    'w_200'),  ('w150',  'w_150'),  ('w100',  'w_100'),
-
-        ('z1000',   'z_1000'), ('z925',  'z_925'),  ('z850',  'z_850'),
-        ('z700',    'z_700'),  ('z600',  'z_600'),  ('z500',  'z_500'),
-        ('z400',    'z_400'),  ('z300',  'z_300'),  ('z250',  'z_250'),
-        ('z200',    'z_200'),  ('z150',  'z_150'),  ('z100',  'z_100'),
-        ('z',       'z'),
-    ])
-        
     # Get variable indices from the dataset attributes
     zarr_vars = ds_slice.attrs.get("variables", [])
     if not zarr_vars:
@@ -162,7 +188,7 @@ def extract_features(ds_slice, indices, target_shape=(32, 32)):
     vars_found = []
     required_indices = []
     
-    for old_var, new_var in var_mapping.items():
+    for old_var, new_var in VAR_MAPPING.items():
         if new_var in var_to_idx:
             vars_found.append(new_var)
             required_indices.append(var_to_idx[new_var])
@@ -187,7 +213,7 @@ def extract_features(ds_slice, indices, target_shape=(32, 32)):
     found_idx = 0
     time_len = ds_slice["data"].shape[0]
     
-    for old_var, new_var in var_mapping.items():
+    for old_var, new_var in VAR_MAPPING.items():
         if new_var in var_to_idx:
             var_data_grid = subset_data[:, found_idx, :].reshape(-1, target_shape[0], target_shape[1])
             data.append(var_data_grid)
@@ -201,15 +227,17 @@ def extract_features(ds_slice, indices, target_shape=(32, 32)):
     return data
 
 # ─── Cube Saving ─────────────────────────────────────────────────────────────
-def save_cube(data, prefix, channels_expected, is_sst=False):
+def save_cube(data, prefix, var_names, is_sst=False):
+    """Save the channels named in var_names (keys of VAR_MAPPING), in that order."""
+    keys = list(VAR_MAPPING)
+    channel_idx = [keys.index(v) for v in var_names]
     batch_size = data.shape[0]
     if is_sst:
-        cube = np.zeros((batch_size, 383, 383, channels_expected), dtype=np.float32)
-        cube[:, 175:207, 175:207, 0] = data[:, :, :, 3]  # SST channel mapping
+        assert len(channel_idx) == 1, "SST cube takes exactly one variable"
+        cube = np.zeros((batch_size, 383, 383, 1), dtype=np.float32)
+        cube[:, 175:207, 175:207, 0] = data[:, :, :, channel_idx[0]]
     else:
-        cube = np.zeros((batch_size, 32, 32, channels_expected), dtype=np.float32)
-        n_copy = min(data.shape[3], channels_expected)
-        cube[:, :, :, :n_copy] = data[:, :, :, :n_copy]
+        cube = data[:, :, :, channel_idx].astype(np.float32)
     np.savez_compressed(os.path.join(output_input_dir, f"{prefix}.npz"), cube)
 
 # ─── Target Mode A: T-Td Spread ──────────────────────────────────────────────
@@ -432,12 +460,13 @@ if __name__ == "__main__":
         print("  Extracting and regridding features...")
         data = extract_features(ds_slice, indices, target_shape)
 
-        save_cube(data, f"NETCDF_NAM_CUBE_{year}_PhG1_24", channels_expected=81)
-        save_cube(data, f"NETCDF_NAM_CUBE_{year}_PhG2_24", channels_expected=72)
-        save_cube(data, f"NETCDF_NAM_CUBE_{year}_PhG3_24", channels_expected=81)
-        save_cube(data, f"NETCDF_NAM_CUBE_{year}_PhG4_24", channels_expected=45)
-        save_cube(data, f"NETCDF_MIXED_CUBE_{year}_24",    channels_expected=9)
-        save_cube(data, f"NETCDF_SST_CUBE_{year}",         channels_expected=1, is_sst=True)
+        for group, var_names in PHYSICAL_GROUPS.items():
+            if group == 'MIXED':
+                prefix = f"ERA5_MIXED_CUBE_{year}_24"
+            else:
+                prefix = f"ERA5_CUBE_{year}_{group}_24"
+            save_cube(data, prefix, var_names)
+        save_cube(data, f"ERA5_SST_CUBE_{year}", [SST_VAR], is_sst=True)
 
         if args.target_mode == "A":
             targets_mode_a(ds_slice, year, indices, target_shape, args.fog_threshold_spread)

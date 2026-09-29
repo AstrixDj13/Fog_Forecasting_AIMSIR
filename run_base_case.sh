@@ -30,7 +30,7 @@ echo "[STEP 1] Checking data availability for years $START_YEAR to $END_YEAR..."
 DATA_MISSING=0
 MISSING_YEARS=""
 for YEAR in $(seq $START_YEAR $END_YEAR); do
-    PROBE="./data/24HOURS/INPUT/NETCDF_NAM_CUBE_${YEAR}_PhG1_24.npz"
+    PROBE="./data/24HOURS/INPUT/ERA5_CUBE_${YEAR}_PhG1_24.npz"
     TARGET="./data/24HOURS/TARGET/target${YEAR}_24.csv"
     if [ ! -f "$PROBE" ] || [ ! -f "$TARGET" ]; then
         DATA_MISSING=1

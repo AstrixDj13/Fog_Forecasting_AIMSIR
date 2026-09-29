@@ -6,19 +6,18 @@ This document provides a comprehensive overview of the `fognet_base_case` pipeli
 
 ## 1. Input Data & Variables
 
-The model ingests 3D spatial grids of meteorological variables, natively trained to emulate the **NAM (North American Mesoscale)** and **MUR (Multi-scale Ultra-high Resolution)** formats, substituted here with **ERA5 Reanalysis** data.
+The model ingests 3D spatial grids of **ERA5 Reanalysis** variables (N320 Zarr store, 6-hourly), split into non-overlapping, physically motivated groups (`PHYSICAL_GROUPS` in `prepare_base_case_data.py`). Pressure-level variables use the 12 levels 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150 and 100 hPa.
 
-The variables are grouped into specific multi-channel tensors:
-* **Group 1 (3D Atmospheric Profiles):** Pressure level variables including Geopotential Height, Temperature, Relative Humidity, and U/V Wind components at various millibar levels (e.g., 700mb, 850mb, 1000mb).
-* **Group 2 (Surface/Fluxes):** Surface variables including Skin Temperature, Soil Temperature, Surface Pressure, Sensible/Latent Heat Fluxes, and Planetary Boundary Layer (PBL) Height.
-* **Group 3 (Moisture & Clouds):** Cloud Base Height, Cloud Top Height, Precipitable Water, Visibility, and specific humidity metrics.
-* **Group 4 (Winds & Shear):** U/V wind components at 10m, Friction Velocity, and Wind Shear vectors.
-* **Mixed Group:** Aggregated categorical and continuous static/semi-static variables.
-* **MUR Group:** High-resolution Sea Surface Temperature (SST).
+* **G1 — Dynamics (26 channels):** `u10`, `v10` and U/V wind at every pressure level.
+* **G2 — Moisture (12 channels):** Specific humidity `q` at every pressure level.
+* **G3 — Thermodynamics (14 channels):** `t2m`, `d2m` and temperature at every pressure level.
+* **G4 — Vertical motion / stability (25 channels):** Vertical velocity `w` and geopotential `z` at every pressure level, plus surface geopotential.
+* **Mixed Group (6 channels):** `lsm`, `msl`, `skt`, `sp`, `tcwv`, `tp`.
+* **SST Group (1 channel):** Skin temperature `skt`, ERA5's closest analogue to sea surface temperature, embedded in a 383×383 array.
 
 ### Data Format & Preprocessing
 * The continuous ERA5 data is cropped to the Irish domain bounding box: `50.12°N to 53.52°N` and `-11.29°W to -5.69°W`.
-* **Resolution:** The spatial grids are interpolated to a fixed `32x32` grid (with MUR at `383x383`).
+* **Resolution:** The spatial grids are interpolated to a fixed `32x32` grid (with the SST branch at `383x383`).
 * **Spatio-Temporal Shape:** Model inputs are of the shape `(Batch, 32, 32, Channels)`.
 * Preprocessing scripts bundle these channels into `.npz` files for rapid dataloader ingestion.
 
@@ -62,7 +61,7 @@ Due to the lack of continuous, uniform gridded visibility data, the pipeline sup
 
 The core model is a **3D Convolutional Neural Network (3D-CNN)** natively ported from Keras to **PyTorch**.
 
-* **Input Branches:** Separate 3D convolutional blocks process each spatial group independently (G1, G2, G3, G4, Mixed, MUR).
+* **Input Branches:** Separate 3D convolutional blocks process each spatial group independently (G1, G2, G3, G4, Mixed, SST).
 * **Spatial Feature Extraction:** Successive `Conv3D` and `MaxPool3D` layers compress the 32x32 spatial domain into high-dimensional feature vectors.
 * **Fusion:** The latent representations of all branches are flattened and concatenated.
 * **Classification Head:** A series of dense linear layers, interspersed with Dropout, funnel the concatenated features into a final 2-node output layer representing the logits for Fog and Non-Fog classes.

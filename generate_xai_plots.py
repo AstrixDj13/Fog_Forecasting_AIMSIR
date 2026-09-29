@@ -61,12 +61,12 @@ def main():
 
     # 2. Load the 6 inputs (memory-mapped)
     data_dir = './data/24HOURS/INPUT/'
-    f_g1 = np.load(os.path.join(data_dir, 'NETCDF_NAM_CUBE_2022_PhG1_24.npy'), mmap_mode='r')
-    f_g2 = np.load(os.path.join(data_dir, 'NETCDF_NAM_CUBE_2022_PhG2_24.npy'), mmap_mode='r')
-    f_g3 = np.load(os.path.join(data_dir, 'NETCDF_NAM_CUBE_2022_PhG3_24.npy'), mmap_mode='r')
-    f_g4 = np.load(os.path.join(data_dir, 'NETCDF_NAM_CUBE_2022_PhG4_24.npy'), mmap_mode='r')
-    f_mix = np.load(os.path.join(data_dir, 'NETCDF_MIXED_CUBE_2022_24.npy'), mmap_mode='r')
-    f_mur = np.load(os.path.join(data_dir, 'NETCDF_SST_CUBE_2022.npy'), mmap_mode='r')
+    f_g1 = np.load(os.path.join(data_dir, 'ERA5_CUBE_2022_PhG1_24.npy'), mmap_mode='r')
+    f_g2 = np.load(os.path.join(data_dir, 'ERA5_CUBE_2022_PhG2_24.npy'), mmap_mode='r')
+    f_g3 = np.load(os.path.join(data_dir, 'ERA5_CUBE_2022_PhG3_24.npy'), mmap_mode='r')
+    f_g4 = np.load(os.path.join(data_dir, 'ERA5_CUBE_2022_PhG4_24.npy'), mmap_mode='r')
+    f_mix = np.load(os.path.join(data_dir, 'ERA5_MIXED_CUBE_2022_24.npy'), mmap_mode='r')
+    f_mur = np.load(os.path.join(data_dir, 'ERA5_SST_CUBE_2022.npy'), mmap_mode='r')
 
     # 3. Model + weights
     def load_inputs(idx):
@@ -77,11 +77,11 @@ def main():
 
     sample_inputs = load_inputs(fog_indices[0])
     model = FogNet(
-        input_nam_G1_shape=tuple(sample_inputs[0].shape[1:]),
-        input_nam_G2_shape=tuple(sample_inputs[1].shape[1:]),
-        input_nam_G3_shape=tuple(sample_inputs[2].shape[1:]),
-        input_nam_G4_shape=tuple(sample_inputs[3].shape[1:]),
-        input_nam_mixed_shape=tuple(sample_inputs[4].shape[1:]),
+        input_G1_shape=tuple(sample_inputs[0].shape[1:]),
+        input_G2_shape=tuple(sample_inputs[1].shape[1:]),
+        input_G3_shape=tuple(sample_inputs[2].shape[1:]),
+        input_G4_shape=tuple(sample_inputs[3].shape[1:]),
+        input_mixed_shape=tuple(sample_inputs[4].shape[1:]),
         input_mur_shape=tuple(sample_inputs[5].shape[1:]),
         filters=24, dropout=0.3, num_classes=2
     ).to(device)

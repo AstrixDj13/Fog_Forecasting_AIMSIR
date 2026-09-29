@@ -350,17 +350,17 @@ device = _get_device()
 ############################
 # Setup input data rasters #
 ############################
-nam_G1_template = "NETCDF_NAM_CUBE_{year}_PhG1_{horizon}.npz"
-nam_G1_names = [nam_G1_template.format(year=year, horizon=horizon) for year in allYears]
-nam_G2_template = "NETCDF_NAM_CUBE_{year}_PhG2_{horizon}.npz"
-nam_G2_names = [nam_G2_template.format(year=year, horizon=horizon) for year in allYears]
-nam_G3_template = "NETCDF_NAM_CUBE_{year}_PhG3_{horizon}.npz"
-nam_G3_names = [nam_G3_template.format(year=year, horizon=horizon) for year in allYears]
-nam_G4_template = "NETCDF_NAM_CUBE_{year}_PhG4_{horizon}.npz"
-nam_G4_names = [nam_G4_template.format(year=year, horizon=horizon) for year in allYears]
-mixed_file_template = "NETCDF_MIXED_CUBE_{year}_{horizon}.npz"
+era5_G1_template = "ERA5_CUBE_{year}_PhG1_{horizon}.npz"
+era5_G1_names = [era5_G1_template.format(year=year, horizon=horizon) for year in allYears]
+era5_G2_template = "ERA5_CUBE_{year}_PhG2_{horizon}.npz"
+era5_G2_names = [era5_G2_template.format(year=year, horizon=horizon) for year in allYears]
+era5_G3_template = "ERA5_CUBE_{year}_PhG3_{horizon}.npz"
+era5_G3_names = [era5_G3_template.format(year=year, horizon=horizon) for year in allYears]
+era5_G4_template = "ERA5_CUBE_{year}_PhG4_{horizon}.npz"
+era5_G4_names = [era5_G4_template.format(year=year, horizon=horizon) for year in allYears]
+mixed_file_template = "ERA5_MIXED_CUBE_{year}_{horizon}.npz"
 mixed_file_names = [mixed_file_template.format(year=year, horizon=horizon) for year in allYears]
-mur_file_template = "NETCDF_SST_CUBE_{year}.npz"
+mur_file_template = "ERA5_SST_CUBE_{year}.npz"
 mur_file_names = [mur_file_template.format(year=year) for year in allYears]
 targets_file_template = "target{year}_{horizon}.csv"
 targets_file_names = [targets_file_template.format(year=year, horizon=horizon) for year in allYears]
@@ -389,24 +389,24 @@ log_mem("before dataset construction")
 def _year_files(template_fn, years):
     return [template_fn(y) for y in years]
 
-train_g1    = _year_files(lambda y: os.path.join(cubeDir, nam_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
-train_g2    = _year_files(lambda y: os.path.join(cubeDir, nam_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
-train_g3    = _year_files(lambda y: os.path.join(cubeDir, nam_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
-train_g4    = _year_files(lambda y: os.path.join(cubeDir, nam_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
+train_g1    = _year_files(lambda y: os.path.join(cubeDir, era5_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
+train_g2    = _year_files(lambda y: os.path.join(cubeDir, era5_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
+train_g3    = _year_files(lambda y: os.path.join(cubeDir, era5_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
+train_g4    = _year_files(lambda y: os.path.join(cubeDir, era5_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
 train_mixed = _year_files(lambda y: os.path.join(cubeDir, mixed_file_template.format(year=y, horizon=horizon)),[allYears[i] for i in trainYearIdxs])
 train_mur   = _year_files(lambda y: os.path.join(cubeDir, mur_file_template.format(year=y)),                   [allYears[i] for i in trainYearIdxs])
 
-val_g1    = _year_files(lambda y: os.path.join(cubeDir, nam_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
-val_g2    = _year_files(lambda y: os.path.join(cubeDir, nam_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
-val_g3    = _year_files(lambda y: os.path.join(cubeDir, nam_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
-val_g4    = _year_files(lambda y: os.path.join(cubeDir, nam_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
+val_g1    = _year_files(lambda y: os.path.join(cubeDir, era5_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
+val_g2    = _year_files(lambda y: os.path.join(cubeDir, era5_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
+val_g3    = _year_files(lambda y: os.path.join(cubeDir, era5_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
+val_g4    = _year_files(lambda y: os.path.join(cubeDir, era5_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
 val_mixed = _year_files(lambda y: os.path.join(cubeDir, mixed_file_template.format(year=y, horizon=horizon)),[allYears[i] for i in valYearIdxs])
 val_mur   = _year_files(lambda y: os.path.join(cubeDir, mur_file_template.format(year=y)),                   [allYears[i] for i in valYearIdxs])
 
-test_g1    = _year_files(lambda y: os.path.join(cubeDir, nam_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
-test_g2    = _year_files(lambda y: os.path.join(cubeDir, nam_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
-test_g3    = _year_files(lambda y: os.path.join(cubeDir, nam_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
-test_g4    = _year_files(lambda y: os.path.join(cubeDir, nam_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
+test_g1    = _year_files(lambda y: os.path.join(cubeDir, era5_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
+test_g2    = _year_files(lambda y: os.path.join(cubeDir, era5_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
+test_g3    = _year_files(lambda y: os.path.join(cubeDir, era5_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
+test_g4    = _year_files(lambda y: os.path.join(cubeDir, era5_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
 test_mixed = _year_files(lambda y: os.path.join(cubeDir, mixed_file_template.format(year=y, horizon=horizon)),[allYears[i] for i in testYearIdxs])
 test_mur   = _year_files(lambda y: os.path.join(cubeDir, mur_file_template.format(year=y)),                   [allYears[i] for i in testYearIdxs])
 
@@ -453,11 +453,11 @@ val_loader        = DataLoader(val_dataset,   batch_size=batchSize, shuffle=Fals
 test_loader       = DataLoader(test_dataset,  batch_size=batchSize, shuffle=False, num_workers=4, pin_memory=(device.type=='cuda'))
 
 model = FogNet(
-    input_nam_G1_shape=train_dataset.g1_shape,
-    input_nam_G2_shape=train_dataset.g2_shape,
-    input_nam_G3_shape=train_dataset.g3_shape,
-    input_nam_G4_shape=train_dataset.g4_shape,
-    input_nam_mixed_shape=train_dataset.mixed_shape,
+    input_G1_shape=train_dataset.g1_shape,
+    input_G2_shape=train_dataset.g2_shape,
+    input_G3_shape=train_dataset.g3_shape,
+    input_G4_shape=train_dataset.g4_shape,
+    input_mixed_shape=train_dataset.mixed_shape,
     input_mur_shape=train_dataset.mur_shape,
     filters=filters, dropout=dropout, num_classes=2
 ).to(device)

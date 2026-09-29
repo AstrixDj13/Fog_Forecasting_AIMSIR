@@ -127,7 +127,7 @@ class SSTDilationBlock(nn.Module):
         out3 = self.prelu3(self.conv3(x_norm))
         return torch.cat([out1, out2, out3], dim=1)
 
-class NAMDilationBlock(nn.Module):
+class GroupDilationBlock(nn.Module):
     def __init__(self, in_channels):
         super().__init__()
         self.bn = nn.BatchNorm3d(in_channels)

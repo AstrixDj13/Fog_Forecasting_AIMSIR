@@ -28,7 +28,7 @@ class FogNetGroup(nn.Module):
         return spec_A, spat_A
 
 class FogNet(nn.Module):
-    def __init__(self, input_nam_G1_shape, input_nam_G2_shape, input_nam_G3_shape, input_nam_G4_shape, input_nam_mixed_shape, input_mur_shape, filters, dropout, num_classes):
+    def __init__(self, input_G1_shape, input_G2_shape, input_G3_shape, input_G4_shape, input_mixed_shape, input_mur_shape, filters, dropout, num_classes):
         super().__init__()
         self.num_classes = num_classes
         self.filters = filters
@@ -36,11 +36,11 @@ class FogNet(nn.Module):
         
         # PyTorch shapes are (N, C, D, H, W)
         # So depth is at dimension 2
-        g1_depth = input_nam_G1_shape[1] # Actually shape tuple is (C, D, H, W) without batch. So D is index 1.
-        g2_depth = input_nam_G2_shape[1]
-        g3_depth = input_nam_G3_shape[1]
-        g4_depth = input_nam_G4_shape[1]
-        mixed_depth = input_nam_mixed_shape[1]
+        g1_depth = input_G1_shape[1] # Actually shape tuple is (C, D, H, W) without batch. So D is index 1.
+        g2_depth = input_G2_shape[1]
+        g3_depth = input_G3_shape[1]
+        g4_depth = input_G4_shape[1]
+        mixed_depth = input_mixed_shape[1]
         
         # MUR Branch
         self.mur_block = SSTDilationBlock(1)
@@ -63,8 +63,8 @@ class FogNet(nn.Module):
         self.mixed_g = FogNetGroup(1, mixed_depth + 1, filters) # MUR adds 1 to depth
         
         # Multi Dilation
-        self.spec_multi = NAMDilationBlock(filters)
-        self.spat_multi = NAMDilationBlock(filters + 36)
+        self.spec_multi = GroupDilationBlock(filters)
+        self.spat_multi = GroupDilationBlock(filters + 36)
         
         self.spec_pool = nn.AdaptiveAvgPool3d((1, 1, 1))
         self.spat_pool = nn.AdaptiveAvgPool3d((1, 1, 1))

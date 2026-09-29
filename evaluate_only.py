@@ -140,12 +140,12 @@ targetDir = f"./data/{horizon}HOURS/TARGET/"
 
 # NOTE: templates use .npz to match train.py's originals — FogNetDataset._load_file
 # will automatically prefer the faster memory-mapped .npy file if it exists on disk.
-g1t   = "NETCDF_NAM_CUBE_{year}_PhG1_{horizon}.npz"
-g2t   = "NETCDF_NAM_CUBE_{year}_PhG2_{horizon}.npz"
-g3t   = "NETCDF_NAM_CUBE_{year}_PhG3_{horizon}.npz"
-g4t   = "NETCDF_NAM_CUBE_{year}_PhG4_{horizon}.npz"
-mixt  = "NETCDF_MIXED_CUBE_{year}_{horizon}.npz"
-murt  = "NETCDF_SST_CUBE_{year}.npz"
+g1t   = "ERA5_CUBE_{year}_PhG1_{horizon}.npz"
+g2t   = "ERA5_CUBE_{year}_PhG2_{horizon}.npz"
+g3t   = "ERA5_CUBE_{year}_PhG3_{horizon}.npz"
+g4t   = "ERA5_CUBE_{year}_PhG4_{horizon}.npz"
+mixt  = "ERA5_MIXED_CUBE_{year}_{horizon}.npz"
+murt  = "ERA5_SST_CUBE_{year}.npz"
 
 
 def build_files(years):
@@ -179,11 +179,11 @@ val_dataset   = FogNetDataset(build_files(val_years),   Validation_targets, max_
 test_dataset  = FogNetDataset(build_files(test_years),  Testing_targets, max_cache_files=len(test_years))
 
 model = FogNet(
-    input_nam_G1_shape=train_dataset.g1_shape,
-    input_nam_G2_shape=train_dataset.g2_shape,
-    input_nam_G3_shape=train_dataset.g3_shape,
-    input_nam_G4_shape=train_dataset.g4_shape,
-    input_nam_mixed_shape=train_dataset.mixed_shape,
+    input_G1_shape=train_dataset.g1_shape,
+    input_G2_shape=train_dataset.g2_shape,
+    input_G3_shape=train_dataset.g3_shape,
+    input_G4_shape=train_dataset.g4_shape,
+    input_mixed_shape=train_dataset.mixed_shape,
     input_mur_shape=train_dataset.mur_shape,
     filters=24, dropout=0.3, num_classes=2
 ).to(device)
