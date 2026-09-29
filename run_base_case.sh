@@ -1,0 +1,89 @@
+#!/bin/bash
+# run_base_case.sh
+# Main execution wrapper for FogNet Base Case Pipeline on OpenShift
+set -e
+
+# --- Configuration ---
+# Data preparation will fetch from the min to max of these years
+START_YEAR=2011
+END_YEAR=2022
+
+# Explicitly define Train, Validation, and Test years for model training
+TRAIN_YEARS="2011,2012,2013,2014,2015,2016,2017,2019,2021"
+VAL_YEARS="2018,2020"
+TEST_YEARS="2022"
+
+TARGET_MODE="C"
+ASOS_STATIONS="EINN,EIDW,EIKN,EIWF,EGAC"
+BATCH_SIZE=32
+EPOCHS=30
+
+export PYTHONPATH="$HOME/persistent_packages:$PYTHONPATH"
+export LD_LIBRARY_PATH=/lib64:/usr/lib64:$LD_LIBRARY_PATH
+
+echo "=========================================================="
+echo "    FogNet OpenShift Base Case Pipeline ($START_YEAR - $END_YEAR)"
+echo "=========================================================="
+
+# 1. Prepare data directly from remote S3 Zarr store (skip if ALL years already done)
+echo "[STEP 1] Checking data availability for years $START_YEAR to $END_YEAR..."
+DATA_MISSING=0
+MISSING_YEARS=""
+for YEAR in $(seq $START_YEAR $END_YEAR); do
+    PROBE="./data/24HOURS/INPUT/NETCDF_NAM_CUBE_${YEAR}_PhG1_24.npz"
+    TARGET="./data/24HOURS/TARGET/target${YEAR}_24.csv"
+    if [ ! -f "$PROBE" ] || [ ! -f "$TARGET" ]; then
+        DATA_MISSING=1
+        MISSING_YEARS="$MISSING_YEARS $YEAR"
+    fi
+done
+
+if [ $DATA_MISSING -eq 0 ]; then
+    echo "[STEP 1] All data cubes and targets found for years $START_YEAR-$END_YEAR. Skipping data preparation."
+    echo "         Delete ./data/ and re-run to regenerate from scratch."
+else
+    # Trim leading space and convert to comma-separated
+    MISSING_YEARS_CSV=$(echo "$MISSING_YEARS" | xargs | tr ' ' ',')
+    echo "[STEP 1] Missing data for years: $MISSING_YEARS_CSV"
+    echo "[STEP 1] Generating Cubes & Targets for missing years only (Mode $TARGET_MODE)..."
+    python prepare_base_case_data.py \
+        --years "$MISSING_YEARS_CSV" \
+        --target_mode $TARGET_MODE \
+        --asos_stations $ASOS_STATIONS
+fi
+
+# 2. Train and Evaluate
+echo "[STEP 2] Training 3D-CNN Model..."
+
+echo "  -> Training Years:   $TRAIN_YEARS"
+echo "  -> Validation Years: $VAL_YEARS"
+echo "  -> Testing Years:    $TEST_YEARS"
+
+# --- Auto-detect MIG GPU UUID for H100 MIG mode ---
+echo "[GPU] Detecting available GPU/MIG instance..."
+MIG_UUID=$(nvidia-smi -L 2>/dev/null | grep -oP 'MIG-[a-f0-9-]+' | head -1)
+if [ -n "$MIG_UUID" ]; then
+    export CUDA_VISIBLE_DEVICES="$MIG_UUID"
+    echo "[GPU] MIG instance found: $MIG_UUID"
+    echo "[GPU] CUDA_VISIBLE_DEVICES set to: $CUDA_VISIBLE_DEVICES"
+elif nvidia-smi -L 2>/dev/null | grep -q "GPU"; then
+    export CUDA_VISIBLE_DEVICES=0
+    echo "[GPU] Standard GPU found. CUDA_VISIBLE_DEVICES=0"
+else
+    echo "[GPU] WARNING: No GPU found. Training will use CPU."
+fi
+
+python src/train.py \
+    --name "BaseCase_S3" \
+    --directory "./data/" \
+    --output_directory "./base_case_output" \
+    --train_years "$TRAIN_YEARS" \
+    --val_years "$VAL_YEARS" \
+    --test_years "$TEST_YEARS" \
+    --batch_size $BATCH_SIZE \
+    --epochs $EPOCHS \
+    --force
+
+echo "=========================================================="
+echo "    Pipeline Completed. Outputs in ./base_case_output     "
+echo "=========================================================="

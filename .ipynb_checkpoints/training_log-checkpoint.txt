@@ -1,0 +1,32 @@
+nohup: ignoring input
+==========================================================
+    FogNet OpenShift Base Case Pipeline (2011 - 2022)
+==========================================================
+[STEP 1] Checking data availability for years 2011 to 2022...
+[STEP 1] All data cubes and targets found for years 2011-2022. Skipping data preparation.
+         Delete ./data/ and re-run to regenerate from scratch.
+[STEP 2] Training 3D-CNN Model...
+  -> Training Years:   2011,2012,2013,2014,2015,2016,2017,2019,2021
+  -> Validation Years: 2018,2020
+  -> Testing Years:    2022
+[GPU] Detecting available GPU/MIG instance...
+[GPU] MIG instance found: MIG-88608b5d-740b-575a-85f2-088d222a535f
+[GPU] CUDA_VISIBLE_DEVICES set to: MIG-88608b5d-740b-575a-85f2-088d222a535f
+
+FogNet
+------
+Model name: BaseCase_S3
+Prediction horizon: 24 hours
+Visibility class 0 --> 1600
+Data directory: ./data/
+Output directory: ./base_case_output
+Training years: ['2011', '2012', '2013', '2014', '2015', '2016', '2017', '2019', '2021']
+Validation years: ['2018', '2020']
+Testing years: ['2022']
+Hyperparameters:
+    batch size: 32
+    learning rate: 0.0009
+    weight penalty: 0.001
+    number of filters: 24
+    dropout rate: 0.3
+Using device: cuda (NVIDIA H100 80GB HBM3 MIG 1g.10gb)
