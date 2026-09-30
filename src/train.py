@@ -10,14 +10,13 @@ import os
 import os.path
 import gc
 import resource
-import functools
 import random
 import pandas
 from optparse import OptionParser
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import Dataset, DataLoader, Sampler
+from torch.utils.data import DataLoader, Sampler
 import numpy as np
 
 # FogNet packages
@@ -25,6 +24,8 @@ import utils
 import cnn_evaluate
 import sys
 from FogNet import FogNet
+from fognet_data import (FogNetDataset, cube_files, compute_norm_stats,
+                         save_norm_stats)
 
 def log_mem(tag):
     """Print current peak RSS memory usage."""
@@ -59,106 +60,6 @@ class ChunkSampler(Sampler):
 
     def __len__(self):
         return len(self.dataset)
-
-class FogNetDataset(Dataset):
-    """
-    Cached-loading Dataset for compressed .npz cubes.
-
-    Because np.savez_compressed produces zip archives, mmap_mode='r' is silently
-    ignored and NumPy decompresses the full array anyway.  Instead we decompress
-    each file ONCE and cache the result.  An LRU cache (max_cache_files per group)
-    bounds memory: at most max_cache_files years are held in RAM simultaneously.
-
-    With shuffle=True the DataLoader jumps between years unpredictably, so a
-    cache_size >= num_years is needed to avoid thrashing.  The default (None)
-    caches everything — equivalent to the old eager load but done on first access
-    rather than all at once up front.
-    """
-    def __init__(self, file_groups, labels, max_cache_files=None):
-        self.g1_files, self.g2_files, self.g3_files, \
-        self.g4_files, self.mixed_files, self.mur_files = file_groups
-        self._all_file_lists = [
-            self.g1_files, self.g2_files, self.g3_files,
-            self.g4_files, self.mixed_files, self.mur_files
-        ]
-        self._group_names = ['g1', 'g2', 'g3', 'g4', 'mixed', 'mur']
-
-        # LRU cache: (group_idx, file_idx) -> decompressed ndarray
-        # maxsize=None means unlimited (cache all files forever once loaded)
-        cache_size = max_cache_files * len(self._all_file_lists) if max_cache_files else None
-        self._array_cache = functools.lru_cache(maxsize=cache_size)(self._load_file)
-
-        # Build cumulative sample index by probing g1 files
-        self._cum_sizes = []
-        running = 0
-        for fi, fp in enumerate(self.g1_files):
-            arr = self._array_cache(0, fi)   # group 0 = g1
-            running += arr.shape[0]
-            self._cum_sizes.append(running)
-        self._total = self._cum_sizes[-1]
-
-        # Record shapes for model init by actually simulating a row fetch
-        # This guarantees the shape matches what __getitem__ produces
-        self.g1_shape    = tuple(self._get_row(0, 0, 0).shape)
-        self.g2_shape    = tuple(self._get_row(1, 0, 0).shape)
-        self.g3_shape    = tuple(self._get_row(2, 0, 0).shape)
-        self.g4_shape    = tuple(self._get_row(3, 0, 0).shape)
-        self.mixed_shape = tuple(self._get_row(4, 0, 0).shape)
-        self.mur_shape   = tuple(self._get_row(5, 0, 0).shape)
-
-        # Ensure labels is a flat 1-D numpy array regardless of whether utils.targets
-        # returns a numpy array, pandas Series, or list
-        if hasattr(labels, 'values'):        # pandas Series / DataFrame column
-            labels = labels.values
-        labels = np.asarray(labels, dtype=np.int64).ravel()
-        self.labels = torch.tensor(labels, dtype=torch.long)
-
-    def _load_file(self, group_idx, fi):
-        """Load one file. Prefers uncompressed .npy with mmap_mode='r' for speed."""
-        fp = self._all_file_lists[group_idx][fi]
-        npy_path = fp.replace('.npz', '.npy')
-        
-        if os.path.exists(npy_path):
-            log_mem(f"[MEMMAP] mapping {self._group_names[group_idx]}/file_{fi} ({os.path.basename(npy_path)})")
-            return np.load(npy_path, mmap_mode='r')
-            
-        log_mem(f"[Cache MISS] before decompressing {self._group_names[group_idx]}/file_{fi} ({os.path.basename(fp)})")
-        arr = np.load(fp)['arr_0']   # no mmap_mode — file is compressed
-        log_mem(f"[Cache MISS] after  decompressing {self._group_names[group_idx]}/file_{fi} — shape={arr.shape}")
-        return arr
-
-    def _file_and_local(self, idx):
-        """Map global index -> (file_index, local_index)."""
-        for fi, cum in enumerate(self._cum_sizes):
-            if idx < cum:
-                local = idx - (self._cum_sizes[fi - 1] if fi > 0 else 0)
-                return fi, local
-        raise IndexError(f"Index {idx} out of range ({self._total} total samples)")
-
-    def _get_row(self, group_idx, fi, local):
-        arr = self._array_cache(group_idx, fi)
-        row = np.array(arr[local], dtype=np.float32)  # copy single row. shape: (H, W, D)
-        if row.ndim == 3:
-            # The raw data is (H, W, D). Keras CNNs expected (H, W, D, 1).
-            row = np.expand_dims(row, axis=-1)
-        if row.ndim == 4:                              # (H,W,D,C) -> (C,D,H,W)
-            row = row.transpose(3, 2, 0, 1)
-        return torch.from_numpy(row)
-
-    def __len__(self):
-        return self._total
-
-    def __getitem__(self, idx):
-        fi, local = self._file_and_local(idx)
-        return (
-            self._get_row(0, fi, local),   # g1
-            self._get_row(1, fi, local),   # g2
-            self._get_row(2, fi, local),   # g3
-            self._get_row(3, fi, local),   # g4
-            self._get_row(4, fi, local),   # mixed
-            self._get_row(5, fi, local),   # mur
-        ), self.labels[idx]
-
 
 def predict(model, data_loader, device):
     model.eval()
@@ -219,19 +120,25 @@ parser.add_option("-b", "--batch_size",
     default=32, type="int")
 parser.add_option("-e", "--epochs",
     help="Training epochs [default = %default].",
-    default=30, type="int")
+    default=50, type="int")
 parser.add_option(      "--learning_rate",
     help="Learning rate [default = %default].",
-    default=0.0001, type="float")
+    default=0.0009, type="float")
 parser.add_option(      "--weight_penalty",
-    help="Weight penalty [default = %default].",
+    help="L2 penalty on convolution weights, added to the loss as L2 * sum(w^2) [default = %default].",
     default=0.001, type="float")
 parser.add_option(      "--filters",
     help="Number of filters [default = %default].",
-    default=24, type="int")
+    default=48, type="int")
 parser.add_option(      "--dropout",
     help="Droput rate [default = %default].",
-    default=0.3, type="float")
+    default=0.4, type="float")
+parser.add_option(      "--patience",
+    help="Early stopping patience in epochs [default = %default].",
+    default=5, type="int")
+parser.add_option(      "--class_weights",
+    help="Weight the loss by inverse class frequency (not part of the FogNet paper) [default = %default].",
+    default=False, action="store_true")
 parser.add_option(      "--num_gpus",
     help="Number of GPUs to use [default = %default].",
     default=4, type="int")
@@ -306,6 +213,7 @@ wd = options.weight_penalty
 filters = options.filters
 dropout = options.dropout
 nGPU = options.num_gpus
+patience = options.patience
 
 print("Hyperparameters:")
 print("    batch size: {}".format(batchSize))
@@ -313,6 +221,8 @@ print("    learning rate: {}".format(learningRate))
 print("    weight penalty: {}".format(wd))
 print("    number of filters: {}".format(filters))
 print("    dropout rate: {}".format(dropout))
+print("    early stopping patience: {}".format(patience))
+print("    class-weighted loss: {}".format(options.class_weights))
 
 ###########################
 # Check available devices #
@@ -350,18 +260,6 @@ device = _get_device()
 ############################
 # Setup input data rasters #
 ############################
-era5_G1_template = "ERA5_CUBE_{year}_PhG1_{horizon}.npz"
-era5_G1_names = [era5_G1_template.format(year=year, horizon=horizon) for year in allYears]
-era5_G2_template = "ERA5_CUBE_{year}_PhG2_{horizon}.npz"
-era5_G2_names = [era5_G2_template.format(year=year, horizon=horizon) for year in allYears]
-era5_G3_template = "ERA5_CUBE_{year}_PhG3_{horizon}.npz"
-era5_G3_names = [era5_G3_template.format(year=year, horizon=horizon) for year in allYears]
-era5_G4_template = "ERA5_CUBE_{year}_PhG4_{horizon}.npz"
-era5_G4_names = [era5_G4_template.format(year=year, horizon=horizon) for year in allYears]
-mixed_file_template = "ERA5_MIXED_CUBE_{year}_{horizon}.npz"
-mixed_file_names = [mixed_file_template.format(year=year, horizon=horizon) for year in allYears]
-mur_file_template = "ERA5_SST_CUBE_{year}.npz"
-mur_file_names = [mur_file_template.format(year=year) for year in allYears]
 targets_file_template = "target{year}_{horizon}.csv"
 targets_file_names = [targets_file_template.format(year=year, horizon=horizon) for year in allYears]
 
@@ -385,61 +283,27 @@ Testing_targets    = np.asarray(target_list[4], dtype=np.int64).ravel()
 ################
 log_mem("before dataset construction")
 
-# Build per-split file path lists (lazy dataset reads from disk, no concatenation)
-def _year_files(template_fn, years):
-    return [template_fn(y) for y in years]
+# Per-split cube file lists (lazy dataset reads from disk, no concatenation)
+train_files = cube_files(cubeDir, [allYears[i] for i in trainYearIdxs], horizon)
+val_files   = cube_files(cubeDir, [allYears[i] for i in valYearIdxs], horizon)
+test_files  = cube_files(cubeDir, [allYears[i] for i in testYearIdxs], horizon)
 
-train_g1    = _year_files(lambda y: os.path.join(cubeDir, era5_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
-train_g2    = _year_files(lambda y: os.path.join(cubeDir, era5_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
-train_g3    = _year_files(lambda y: os.path.join(cubeDir, era5_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
-train_g4    = _year_files(lambda y: os.path.join(cubeDir, era5_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in trainYearIdxs])
-train_mixed = _year_files(lambda y: os.path.join(cubeDir, mixed_file_template.format(year=y, horizon=horizon)),[allYears[i] for i in trainYearIdxs])
-train_mur   = _year_files(lambda y: os.path.join(cubeDir, mur_file_template.format(year=y)),                   [allYears[i] for i in trainYearIdxs])
+# Per-variable standardisation from the training years only; saved for inference.
+print("Computing input normalisation statistics from the training years...", flush=True)
+norm_stats = compute_norm_stats(train_files)
+save_norm_stats(os.path.join(subdir_name, 'norm_stats.npz'), norm_stats)
+log_mem("after normalisation statistics")
 
-val_g1    = _year_files(lambda y: os.path.join(cubeDir, era5_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
-val_g2    = _year_files(lambda y: os.path.join(cubeDir, era5_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
-val_g3    = _year_files(lambda y: os.path.join(cubeDir, era5_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
-val_g4    = _year_files(lambda y: os.path.join(cubeDir, era5_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in valYearIdxs])
-val_mixed = _year_files(lambda y: os.path.join(cubeDir, mixed_file_template.format(year=y, horizon=horizon)),[allYears[i] for i in valYearIdxs])
-val_mur   = _year_files(lambda y: os.path.join(cubeDir, mur_file_template.format(year=y)),                   [allYears[i] for i in valYearIdxs])
+# ChunkSampler makes the training DataLoader read one year at a time, so a
+# cache of 2 years per group is enough; val/test are read in order.
+N_CACHE = 2
+print(f"Dataset cache: {N_CACHE} year-files per group (out of {len(train_files[0])} training years)", flush=True)
 
-test_g1    = _year_files(lambda y: os.path.join(cubeDir, era5_G1_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
-test_g2    = _year_files(lambda y: os.path.join(cubeDir, era5_G2_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
-test_g3    = _year_files(lambda y: os.path.join(cubeDir, era5_G3_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
-test_g4    = _year_files(lambda y: os.path.join(cubeDir, era5_G4_template.format(year=y, horizon=horizon)),    [allYears[i] for i in testYearIdxs])
-test_mixed = _year_files(lambda y: os.path.join(cubeDir, mixed_file_template.format(year=y, horizon=horizon)),[allYears[i] for i in testYearIdxs])
-test_mur   = _year_files(lambda y: os.path.join(cubeDir, mur_file_template.format(year=y)),                   [allYears[i] for i in testYearIdxs])
-
-# ── How to tune max_cache_files ──────────────────────────────────────────────
-# Each call to _load_file prints a [MEM] line before/after decompression.
-# ── How to tune max_cache_files ──────────────────────────────────────────────
-# We now use ChunkSampler for training, meaning the DataLoader only reads from 
-# ONE year at a time before moving to the next. This prevents thrashing completely!
-# With .npy mmaps, memory usage is virtually zero!
-# ─────────────────────────────────────────────────────────────────────────────
-N_TRAIN_YEARS = len(train_g1)
-N_CACHE = 2   # Only 2 years needed in cache because of ChunkSampler!
-print(f"Dataset cache: {N_CACHE} year-files per group (out of {N_TRAIN_YEARS} training years)", flush=True)
-
-train_dataset = FogNetDataset(
-    [train_g1, train_g2, train_g3, train_g4, train_mixed, train_mur],
-    Training_targets,
-    max_cache_files=N_CACHE
-)
+train_dataset = FogNetDataset(train_files, Training_targets, norm_stats, max_cache_files=N_CACHE, log=log_mem)
 log_mem("after train_dataset (lazy, no full numpy copy)")
-
-val_dataset = FogNetDataset(
-    [val_g1, val_g2, val_g3, val_g4, val_mixed, val_mur],
-    Validation_targets,
-    max_cache_files=1   # Val set doesn't shuffle, so it only ever needs 1 year in memory!
-)
+val_dataset = FogNetDataset(val_files, Validation_targets, norm_stats, max_cache_files=1, log=log_mem)
 log_mem("after val_dataset")
-
-test_dataset = FogNetDataset(
-    [test_g1, test_g2, test_g3, test_g4, test_mixed, test_mur],
-    Testing_targets,
-    max_cache_files=1  # Test set doesn't shuffle, so it only ever needs 1 year in memory!
-)
+test_dataset = FogNetDataset(test_files, Testing_targets, norm_stats, max_cache_files=1, log=log_mem)
 log_mem("after test_dataset")
 
 gc.collect()
@@ -453,23 +317,25 @@ val_loader        = DataLoader(val_dataset,   batch_size=batchSize, shuffle=Fals
 test_loader       = DataLoader(test_dataset,  batch_size=batchSize, shuffle=False, num_workers=4, pin_memory=(device.type=='cuda'))
 
 model = FogNet(
-    input_G1_shape=train_dataset.g1_shape,
-    input_G2_shape=train_dataset.g2_shape,
-    input_G3_shape=train_dataset.g3_shape,
-    input_G4_shape=train_dataset.g4_shape,
-    input_mixed_shape=train_dataset.mixed_shape,
-    input_mur_shape=train_dataset.mur_shape,
+    *train_dataset.shapes,
     filters=filters, dropout=dropout, num_classes=2
 ).to(device)
 log_mem("after model init")
 
-optimizer = optim.Adam(model.parameters(), lr=learningRate, weight_decay=wd)
+conv_weights = [m.weight for m in model.modules() if isinstance(m, nn.Conv3d)]
+conv_weight_ids = {id(w) for w in conv_weights}
+other_params = [p for p in model.parameters() if id(p) not in conv_weight_ids]
+optimizer = optim.Adam([
+    {'params': conv_weights, 'weight_decay': 2 * wd},
+    {'params': other_params, 'weight_decay': 0.0},
+], lr=learningRate)
 scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.1, patience=4)
 
-# Compute class weights to handle severe class imbalance
+# The paper handles class imbalance through the HSS-optimal threshold, not the loss;
+# inverse-frequency class weights are only applied with --class_weights.
 class_counts = np.bincount(Training_targets, minlength=2)
 print(f"Training class counts (0=Fog, 1=Non-Fog): {class_counts}")
-if np.any(class_counts == 0):
+if not options.class_weights or np.any(class_counts == 0):
     weights = torch.ones(2)
 else:
     # Inverse frequency weighting
@@ -482,7 +348,6 @@ criterion = nn.CrossEntropyLoss(weight=weights)
 
 best_val_loss = float('inf')
 patience_counter = 0
-patience = 15
 
 train_losses, val_losses = [], []
 train_accs, val_accs = [], []

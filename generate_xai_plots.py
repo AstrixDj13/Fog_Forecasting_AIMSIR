@@ -10,15 +10,7 @@ import matplotlib.pyplot as plt
 import sys
 sys.path.append('./src')
 from FogNet import FogNet
-
-
-def transform_row(arr_slice):
-    row = np.array(arr_slice, dtype=np.float32)
-    if row.ndim == 3:
-        row = np.expand_dims(row, axis=-1)
-    if row.ndim == 4:
-        row = row.transpose(3, 2, 0, 1)
-    return torch.from_numpy(row).unsqueeze(0)
+from fognet_data import FogNetDataset, cube_files, load_norm_stats
 
 
 def get_device():
@@ -59,32 +51,15 @@ def main():
         return
     print(f"Found {len(fog_indices)} fog events in test set.")
 
-    # 2. Load the 6 inputs (memory-mapped)
-    data_dir = './data/24HOURS/INPUT/'
-    f_g1 = np.load(os.path.join(data_dir, 'ERA5_CUBE_2022_PhG1_24.npy'), mmap_mode='r')
-    f_g2 = np.load(os.path.join(data_dir, 'ERA5_CUBE_2022_PhG2_24.npy'), mmap_mode='r')
-    f_g3 = np.load(os.path.join(data_dir, 'ERA5_CUBE_2022_PhG3_24.npy'), mmap_mode='r')
-    f_g4 = np.load(os.path.join(data_dir, 'ERA5_CUBE_2022_PhG4_24.npy'), mmap_mode='r')
-    f_mix = np.load(os.path.join(data_dir, 'ERA5_MIXED_CUBE_2022_24.npy'), mmap_mode='r')
-    f_mur = np.load(os.path.join(data_dir, 'ERA5_SST_CUBE_2022.npy'), mmap_mode='r')
+    # 2. Inputs for 2022, standardised with the statistics saved at training
+    norm_stats = load_norm_stats('./base_case_output/norm_stats.npz')
+    dataset = FogNetDataset(cube_files('./data/24HOURS/INPUT/', [2022], 24), targets, norm_stats, max_cache_files=1)
+
+    def load_inputs(idx):
+        return [x.unsqueeze(0) for x in dataset[idx][0]]
 
     # 3. Model + weights
-    def load_inputs(idx):
-        t_g1 = transform_row(f_g1[idx]); t_g2 = transform_row(f_g2[idx])
-        t_g3 = transform_row(f_g3[idx]); t_g4 = transform_row(f_g4[idx])
-        t_mix = transform_row(f_mix[idx]); t_mur = transform_row(f_mur[idx])
-        return [t_g1, t_g2, t_g3, t_g4, t_mix, t_mur]
-
-    sample_inputs = load_inputs(fog_indices[0])
-    model = FogNet(
-        input_G1_shape=tuple(sample_inputs[0].shape[1:]),
-        input_G2_shape=tuple(sample_inputs[1].shape[1:]),
-        input_G3_shape=tuple(sample_inputs[2].shape[1:]),
-        input_G4_shape=tuple(sample_inputs[3].shape[1:]),
-        input_mixed_shape=tuple(sample_inputs[4].shape[1:]),
-        input_mur_shape=tuple(sample_inputs[5].shape[1:]),
-        filters=24, dropout=0.3, num_classes=2
-    ).to(device)
+    model = FogNet(*dataset.shapes, filters=48, dropout=0.4, num_classes=2).to(device)
     model.load_state_dict(torch.load('./base_case_output/best_model.pth', map_location=device))
     model.eval()
 

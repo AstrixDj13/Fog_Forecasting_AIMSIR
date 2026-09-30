@@ -9,7 +9,10 @@ TARGET_MODE controls how fog labels are derived:
   C  - ASOS station data (downloads from Iowa State Mesonet API)
 
 Usage:
-  python prepare_base_case_data.py --start_year 2018 --end_year 2023 --target_mode A
+  python prepare_base_case_data.py --start_year 2018 --end_year 2023 --target_mode A --lead_hours 24
+
+Inputs at time t are labelled with fog at t + lead_hours (a forecast, as in FogNet).
+Each group stacks its predictors at t - 12 h, t - 6 h and t (--history_hours).
 """
 
 import os
@@ -17,7 +20,7 @@ import sys
 import argparse
 import numpy as np
 import pandas as pd
-import sys, os
+import io
 sys.path.insert(0, os.path.expanduser("~/persistent_packages"))
 import xarray as xr
 import s3fs
@@ -31,14 +34,29 @@ from scipy.spatial import cKDTree
 parser = argparse.ArgumentParser()
 parser.add_argument("--start_year", type=int, default=2021, help="Start year")
 parser.add_argument("--end_year", type=int, default=2022, help="End year (inclusive)")
+parser.add_argument("--years", default=None,
+    help="Comma-separated list of years; overrides --start_year/--end_year")
+parser.add_argument("--lead_hours", type=int, default=24,
+    help="Forecast lead time: inputs at time t are labelled with fog at t + lead_hours. Default=24")
 parser.add_argument(
     "--target_mode", choices=["A", "B", "C"], default="A",
     help="Label source: A=T-Td proxy, B=ERA5 visibility (CDS), C=ASOS stations"
 )
 parser.add_argument(
-    "--asos_stations", default="KLAX,KSFO,KOAK,KSJC",
-    help="Comma-separated ASOS/METAR station IDs for mode C"
+    "--asos_stations", default="EICK",
+    help="Comma-separated METAR station IDs for mode C; fog if any station reports fog. Default=EICK (Cork)"
 )
+parser.add_argument(
+    "--fog_max_wind_kt", type=float, default=15.0,
+    help="Mode C: reports with wind speed at or above this (kt) are not counted as fog. Default=15 kt"
+)
+parser.add_argument(
+    "--months", default="all",
+    help="Comma-separated months (of the label time) to keep, or 'all'. Default=all")
+parser.add_argument(
+    "--history_hours", default="6,12",
+    help="Comma-separated hours before t whose fields are stacked with those at t "
+         "(e.g. '6,12' -> t-12, t-6, t); '' for t only. Default=6,12")
 parser.add_argument(
     "--fog_threshold_vis", type=float, default=1000.0,
     help="Visibility threshold in metres for fog (modes B & C). Default=1000m"
@@ -50,13 +68,19 @@ parser.add_argument(
 args = parser.parse_args()
 
 # ─── Paths ───────────────────────────────────────────────────────────────────
-output_input_dir  = "./data/24HOURS/INPUT/"
-output_target_dir = "./data/24HOURS/TARGET/"
+output_input_dir  = f"./data/{args.lead_hours}HOURS/INPUT/"
+output_target_dir = f"./data/{args.lead_hours}HOURS/TARGET/"
 
 os.makedirs(output_input_dir,  exist_ok=True)
 os.makedirs(output_target_dir, exist_ok=True)
 
 print(f"Target labeling mode: {args.target_mode}")
+print(f"Lead time: {args.lead_hours} h")
+months = None if args.months.lower() == "all" else {int(m) for m in args.months.split(",")}
+print(f"Months kept (label time): {'all' if months is None else sorted(months)}")
+history_hours = sorted({int(h) for h in args.history_hours.split(",") if h.strip()}, reverse=True)
+offsets_hours = [-h for h in history_hours] + [0]          # oldest first, e.g. [-12, -6, 0]
+print(f"Input times: {', '.join('t' if o == 0 else f't{o:+d} h' for o in offsets_hours)}")
 
 # ─── S3 Zarr Connection ──────────────────────────────────────────────────────
 def open_zarr_dataset():
@@ -102,147 +126,117 @@ def get_interpolation_indices(ds, target_shape=(32, 32)):
     return indices, target_shape
 
 # ─── Channel Definitions ─────────────────────────────────────────────────────
-# Mapping from FogNet channel names to actual Zarr variable names
-# Based on the confirmed 101-variable list from the Zarr store
-VAR_MAPPING = OrderedDict([
-    # Surface / 2D vars
-    ('u10',   '10u'),
-    ('v10',   '10v'),
-    ('d2m',   '2d'),
-    ('t2m',   '2t'),
-    ('lsm',   'lsm'),
-    ('msl',   'msl'),
-    ('skt',   'skt'),
-    ('sp',    'sp'),
-    ('tcwv',  'tcw'),
-    ('tp',    'tp'),
-    # Pressure level variables — only levels present in Zarr: 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100
-    ('t1000',   't_1000'), ('t925',  't_925'),  ('t850',  't_850'),
-    ('t700',    't_700'),  ('t600',  't_600'),  ('t500',  't_500'),
-    ('t400',    't_400'),  ('t300',  't_300'),  ('t250',  't_250'),
-    ('t200',    't_200'),  ('t150',  't_150'),  ('t100',  't_100'),
-    
-    ('u1000',   'u_1000'), ('u925',  'u_925'),  ('u850',  'u_850'),
-    ('u700',    'u_700'),  ('u600',  'u_600'),  ('u500',  'u_500'),
-    ('u400',    'u_400'),  ('u300',  'u_300'),  ('u250',  'u_250'),
-    ('u200',    'u_200'),  ('u150',  'u_150'),  ('u100',  'u_100'),
+# Predictors follow Kamangir et al. (2021), Table 1 and Section 2.2, using the
+# ERA5 variables available in the anemoi Zarr store. The paper covers the layer
+# from the surface to 700 hPa; the available levels in that layer are:
+LEVELS = [1000, 925, 850, 700]
 
-    ('v1000',   'v_1000'), ('v925',  'v_925'),  ('v850',  'v_850'),
-    ('v700',    'v_700'),  ('v600',  'v_600'),  ('v500',  'v_500'),
-    ('v400',    'v_400'),  ('v300',  'v_300'),  ('v250',  'v_250'),
-    ('v200',    'v_200'),  ('v150',  'v_150'),  ('v100',  'v_100'),
+# Raw ERA5 variables to fetch: FogNet name -> Zarr variable name
+VAR_MAPPING = OrderedDict(
+    [('u10', '10u'), ('v10', '10v'), ('t2m', '2t'), ('d2m', '2d'), ('sp', 'sp'), ('skt', 'skt')]
+    + [(f"{p}{lev}", f"{p}_{lev}") for p in ('t', 'u', 'v', 'q', 'w') for lev in LEVELS]
+)
 
-    ('q1000',   'q_1000'), ('q925',  'q_925'),  ('q850',  'q_850'),
-    ('q700',    'q_700'),  ('q600',  'q_600'),  ('q500',  'q_500'),
-    ('q400',    'q_400'),  ('q300',  'q_300'),  ('q250',  'q_250'),
-    ('q200',    'q_200'),  ('q150',  'q_150'),  ('q100',  'q_100'),
 
-    ('w1000',   'w_1000'), ('w925',  'w_925'),  ('w850',  'w_850'),
-    ('w700',    'w_700'),  ('w600',  'w_600'),  ('w500',  'w_500'),
-    ('w400',    'w_400'),  ('w300',  'w_300'),  ('w250',  'w_250'),
-    ('w200',    'w_200'),  ('w150',  'w_150'),  ('w100',  'w_100'),
-
-    ('z1000',   'z_1000'), ('z925',  'z_925'),  ('z850',  'z_850'),
-    ('z700',    'z_700'),  ('z600',  'z_600'),  ('z500',  'z_500'),
-    ('z400',    'z_400'),  ('z300',  'z_300'),  ('z250',  'z_250'),
-    ('z200',    'z_200'),  ('z150',  'z_150'),  ('z100',  'z_100'),
-    ('z',       'z'),
-])
-
-_LEVELS = [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100]
 def _levels(prefix):
-    return [f"{prefix}{lev}" for lev in _LEVELS]
+    return [f"{prefix}{lev}" for lev in LEVELS]
 
-# Physically motivated, non-overlapping channel groups (keys of VAR_MAPPING),
-# adapted from FogNet's Physical_G1-G4 (src/utils.py) to the ERA5 variables available.
-#   G1 Dynamics:            10 m wind + U/V on all levels            (FRICV has no ERA5 equivalent)
-#   G2 Moisture:            specific humidity on all levels          (TKE has no ERA5 equivalent)
-#   G3 Thermodynamics:      2 m temperature/dewpoint + T on levels   (RH not derived)
-#   G4 Vertical/stability:  vertical velocity + geopotential         (z stands in for LCL/VIS)
-#   Mixed:                  remaining surface diagnostics
+
+# The 5 physics-based groups of Section 2.2, in the paper's order. Paper
+# predictors with no ERA5 source are omitted: FRICV (G1), TKE (G2), VIS (G4).
 PHYSICAL_GROUPS = OrderedDict([
-    ('PhG1',  ['u10', 'v10'] + _levels('u') + _levels('v')),
-    ('PhG2',  _levels('q')),
-    ('PhG3',  ['t2m', 'd2m'] + _levels('t')),
-    ('PhG4',  _levels('w') + _levels('z') + ['z']),
-    ('MIXED', ['lsm', 'msl', 'skt', 'sp', 'tcwv', 'tp']),
+    # G1 wind: U/V at 10 m and on levels
+    ('PhG1', ['u10'] + _levels('u') + ['v10'] + _levels('v')),
+    # G2 turbulence/moisture: specific humidity on levels
+    ('PhG2', _levels('q')),
+    # G3 thermodynamic profile: TMP 2 m and levels, DPT 2 m, RH 2 m and levels
+    ('PhG3', ['t2m'] + _levels('t') + ['d2m', 'rh2m'] + _levels('rh')),
+    # G4 moisture/microphysics: surface Q, TMP-DPT, T at the LCL, vertical velocity on levels
+    ('PhG4', ['q2m', 'tmp_dpt', 'tlcl'] + _levels('w')),
+    # G5 sea surface: SST, DPT-SST, TMP-SST. Saved at 32 x 32; FogNet resamples it to
+    # the paper's 384 x 384 grid with bicubic interpolation (Section 2.4.7).
+    ('PhG5', ['sst', 'dpt_sst', 'tmp_sst']),
 ])
-# The SST branch receives skin temperature, ERA5's closest analogue to SST.
-SST_VAR = 'skt'
 
-_all_group_vars = [v for vs in PHYSICAL_GROUPS.values() for v in vs]
-assert len(_all_group_vars) == len(set(_all_group_vars)), "Channel groups overlap"
-assert set(_all_group_vars) == set(VAR_MAPPING), "Channel groups do not cover VAR_MAPPING exactly"
+
+def _saturation_vapour_pressure(t_k):
+    """Saturation vapour pressure over water in hPa (Bolton 1980, eq. 10); t_k in K."""
+    return 6.112 * np.exp(17.67 * (t_k - 273.15) / (t_k - 29.65))
+
+
+def derive_features(raw):
+    """
+    Build every predictor in PHYSICAL_GROUPS from the raw ERA5 fields.
+
+    raw: dict of FogNet name -> array (T, 32, 32). Units: K, Pa, m/s, kg/kg, Pa/s.
+    Derived fields:
+      rh2m, rh{lev}  relative humidity (%), from T and Td at 2 m, and from T, q, p on levels
+      q2m            2 m specific humidity (kg/kg), from Td and surface pressure
+      tmp_dpt        dew point depression T2m - Td2m (K)
+      tlcl           temperature at the lifted condensation level (K), Bolton (1980) eq. 15
+      sst            ERA5 skin temperature: SST over the sea and, as in the paper
+                     (Section 2.4.7), surface skin temperature over land
+      dpt_sst, tmp_sst   Td2m - SST and T2m - SST (K)
+    """
+    f = dict(raw)
+    t2m, d2m = raw['t2m'], raw['d2m']
+    e2m = _saturation_vapour_pressure(d2m)                      # actual vapour pressure, hPa
+    f['rh2m'] = 100.0 * e2m / _saturation_vapour_pressure(t2m)
+    for lev in LEVELS:
+        q = raw[f'q{lev}']
+        e = q * lev / (0.622 + 0.378 * q)                       # vapour pressure, hPa
+        f[f'rh{lev}'] = 100.0 * e / _saturation_vapour_pressure(raw[f't{lev}'])
+    p_sfc = raw['sp'] / 100.0                                   # Pa -> hPa
+    f['q2m'] = 0.622 * e2m / (p_sfc - 0.378 * e2m)
+    f['tmp_dpt'] = t2m - d2m
+    f['tlcl'] = 1.0 / (1.0 / (d2m - 56.0) + np.log(t2m / d2m) / 800.0) + 56.0
+    f['sst'] = raw['skt']
+    f['dpt_sst'] = d2m - raw['skt']
+    f['tmp_sst'] = t2m - raw['skt']
+    return {k: v.astype(np.float32) for k, v in f.items()}
+
 
 # ─── Feature Extraction ──────────────────────────────────────────────────────
 def extract_features(ds_slice, indices, target_shape=(32, 32)):
-    """Extract spatial feature cubes from Zarr slice and interpolate to 32x32."""
-    
-    # Get variable indices from the dataset attributes
+    """Fetch the raw variables for the 32 x 32 domain and return all predictors (see derive_features)."""
     zarr_vars = ds_slice.attrs.get("variables", [])
     if not zarr_vars:
         raise ValueError("The 'variables' attribute is missing from the Zarr dataset.")
     var_to_idx = {v: i for i, v in enumerate(zarr_vars)}
-    
-    # 1. Collect all variable indices we need
-    vars_found = []
-    required_indices = []
-    
-    for old_var, new_var in VAR_MAPPING.items():
-        if new_var in var_to_idx:
-            vars_found.append(new_var)
-            required_indices.append(var_to_idx[new_var])
-        else:
-            vars_found.append(None)
-            
-    print(f"    Fetching {len(required_indices)} variables for bounding box from S3. This single pass prevents OOMs...")
-    
-    # 2. Extract ALL required variables for the bounding box in one single Dask compute!
-    # By slicing `cell=indices` BEFORE `.values`, Dask filters the 14TB data in chunks and returns only 35MB.
-    subset_da = ds_slice["data"].isel(
-        variable=required_indices,
+    missing = [v for v in VAR_MAPPING.values() if v not in var_to_idx]
+    if missing:
+        raise ValueError(f"Variables missing from the Zarr store: {missing}")
+
+    print(f"    Fetching {len(VAR_MAPPING)} variables for bounding box from S3...")
+    # Slicing cell=indices before .values makes Dask read only the domain's grid cells.
+    subset = ds_slice["data"].isel(
+        variable=[var_to_idx[v] for v in VAR_MAPPING.values()],
         ensemble=0,
         cell=indices
-    )
-    
-    # Trigger S3 fetch and compute
-    subset_data = subset_da.values # shape: (time, num_found_vars, 1024)
-    
-    # 3. Reconstruct the output cube
-    data = []
-    found_idx = 0
-    time_len = ds_slice["data"].shape[0]
-    
-    for old_var, new_var in VAR_MAPPING.items():
-        if new_var in var_to_idx:
-            var_data_grid = subset_data[:, found_idx, :].reshape(-1, target_shape[0], target_shape[1])
-            data.append(var_data_grid)
-            found_idx += 1
-        else:
-            print(f"    Warning: variable {new_var} not found, padding with zeros.")
-            data.append(np.zeros((time_len, target_shape[0], target_shape[1]), dtype=np.float32))
-            
-    data = np.stack(data, axis=-1)   # (T, 32, 32, C)
-    data = np.nan_to_num(data, nan=0.0)
-    return data
+    ).values                                                    # (T, n_vars, 1024)
+    subset = np.nan_to_num(subset, nan=0.0)
+
+    raw = {name: subset[:, i, :].reshape(-1, target_shape[0], target_shape[1])
+           for i, name in enumerate(VAR_MAPPING)}
+    return derive_features(raw)
+
 
 # ─── Cube Saving ─────────────────────────────────────────────────────────────
-def save_cube(data, prefix, var_names, is_sst=False):
-    """Save the channels named in var_names (keys of VAR_MAPPING), in that order."""
-    keys = list(VAR_MAPPING)
-    channel_idx = [keys.index(v) for v in var_names]
-    batch_size = data.shape[0]
-    if is_sst:
-        assert len(channel_idx) == 1, "SST cube takes exactly one variable"
-        cube = np.zeros((batch_size, 383, 383, 1), dtype=np.float32)
-        cube[:, 175:207, 175:207, 0] = data[:, :, :, channel_idx[0]]
-    else:
-        cube = data[:, :, :, channel_idx].astype(np.float32)
-    np.savez_compressed(os.path.join(output_input_dir, f"{prefix}.npz"), cube)
+def save_cube(features, rows_per_offset, prefix, var_names):
+    """
+    Save a (samples, H, W, D) cube. The variable axis stacks var_names at each input
+    time, oldest first: D = [vars at t-12 h, vars at t-6 h, vars at t], as the paper
+    stacks the predictors of each NAM time (Section 2.2). The order within the
+    stack is unspecified in the paper.
+
+    rows_per_offset: for each input time, the row of `features` for every sample.
+    """
+    cube = np.stack([features[v][rows] for rows in rows_per_offset for v in var_names], axis=-1)
+    np.savez_compressed(os.path.join(output_input_dir, f"{prefix}.npz"), cube.astype(np.float32))
 
 # ─── Target Mode A: T-Td Spread ──────────────────────────────────────────────
-def targets_mode_a(ds_slice, year, indices, target_shape, threshold_k):
-    """Derive fog labels from temperature-dewpoint spread."""
+def targets_mode_a(ds_slice, indices, target_shape, threshold_k):
+    """Derive fog labels from temperature-dewpoint spread at each time in ds_slice."""
     print(f"  [Mode A] Computing T-Td spread labels (threshold={threshold_k} K)...")
     
     zarr_vars = ds_slice.attrs.get("variables", [])
@@ -276,16 +270,13 @@ def targets_mode_a(ds_slice, year, indices, target_shape, threshold_k):
         'VIS':     vis_proxy,
         'VIS_Cat': fog_label
     })
-    path = os.path.join(output_target_dir, f"target{year}_24.csv")
-    df.to_csv(path, index=False)
-    print(f"  [Mode A] Targets saved -> {path}")
+    return df
 
 # ─── Target Mode B: ERA5 Low Cloud Cover ─────────────────────────────────────
-def targets_mode_b(ds_slice, year, indices, target_shape, threshold_m):
+def targets_mode_b(ds_slice, indices, target_shape, spread_threshold_k):
     """
-    Mode B using LCC and T-Td spread.
-    In the new Zarr dataset, we check if 'lcc' or equivalent exists.
-    If not, we fallback to Mode A.
+    Mode B using LCC and T-Td spread at each time in ds_slice.
+    If the Zarr store has no 'lcc', falls back to Mode A with spread_threshold_k.
     """
     print(f"  [Mode B] Two-condition fog criterion: LCC > 0.85 AND T-Td < 4 K ...")
     
@@ -294,8 +285,7 @@ def targets_mode_b(ds_slice, year, indices, target_shape, threshold_m):
     
     if 'lcc' not in var_to_idx:
         print(f"  [Mode B] ERROR: No 'lcc' variable in Zarr store. Falling back to Mode A.")
-        targets_mode_a(ds_slice, year, indices, target_shape, threshold_m)
-        return
+        return targets_mode_a(ds_slice, indices, target_shape, spread_threshold_k)
         
     t2m_idx = var_to_idx['2t']
     d2m_idx = var_to_idx['2d']
@@ -329,104 +319,96 @@ def targets_mode_b(ds_slice, year, indices, target_shape, threshold_m):
         'TdSpread': spread_mean,
         'VIS_Cat': fog_label
     })
-    path = os.path.join(output_target_dir, f"target{year}_24.csv")
-    df.to_csv(path, index=False)
-    print(f"  [Mode B] Targets saved -> {path}")
+    return df
 
-# ─── Target Mode C: ASOS Station Data ────────────────────────────────────────
-def targets_mode_c(ds_slice, year, station_ids_str, threshold_m):
+# ─── Target Mode C: METAR Station Data ───────────────────────────────────────
+def _reports_fog_or_mist(wxcodes):
+    """True if a METAR present-weather group reports fog or mist at the station.
+
+    Matches FG (incl. BCFG, MIFG, PRFG, FZFG) and BR; VCFG (fog in the vicinity)
+    is excluded.
     """
-    Download ASOS/METAR visibility observations from Iowa State Mesonet API.
-    Matches ERA5 timestamps to nearest hourly ASOS report.
+    if not isinstance(wxcodes, str):
+        return False
+    return any((tok.endswith("FG") or tok.endswith("BR")) and not tok.startswith("VC")
+               for tok in wxcodes.split())
+
+
+def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
+    """
+    Fog labels from METAR reports (Iowa State Mesonet API) at each time in ds_slice.
+
+    Following Kamangir et al. (2021), Section 2.3, low visibility counts as fog only
+    when the station reports fog or mist (FG/BR). Following Met Eireann advice,
+    reports with wind speed >= max_wind_kt are never counted as fog.
+
+    A time is fog (0) if any report within +/-30 min at any station has
+    visibility < threshold_m, an FG/BR weather code and wind < max_wind_kt;
+    non-fog (1) if it has valid reports but none qualifies; missing (-1) if there
+    is no report with a valid visibility. Missing times are dropped by the caller,
+    as in the paper (Section 3.3).
     """
     import requests
     stations = [s.strip().upper() for s in station_ids_str.split(',')]
-    print(f"  [Mode C] Fetching ASOS data for stations: {stations}")
+    print(f"  [Mode C] Fetching METAR data for stations: {stations}")
 
     times = pd.to_datetime(ds_slice['dates'].values)
-    start_dt = min(times)
-    end_dt   = max(times) + timedelta(hours=6)
+    start_dt = min(times) - timedelta(hours=1)
+    end_dt   = max(times) + timedelta(days=1)
 
     url = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
     params = {
-        'station':  stations, 'data': 'vsby',
+        'station':  stations, 'data': ['vsby', 'sknt', 'wxcodes'],
         'year1': start_dt.year, 'month1': start_dt.month, 'day1': start_dt.day,
         'year2': end_dt.year, 'month2': end_dt.month, 'day2': end_dt.day,
-        'tz': 'UTC', 'format': 'comma', 'latlon': 'no',
-        'missing': 'M', 'trace': 'T', 'direct': 'no', 'report_type': ['1', '3'],
+        'tz': 'Etc/UTC', 'format': 'onlycomma', 'latlon': 'no',
+        'missing': 'M', 'trace': 'T', 'direct': 'no', 'report_type': ['3', '4'],
     }
 
     print("  [Mode C] Downloading from Iowa State Mesonet API...")
-    resp = requests.get(url, params=params, timeout=120)
+    resp = requests.get(url, params=params, timeout=300)
     if resp.status_code != 200:
-        print(f"  [Mode C] ERROR: API returned {resp.status_code}. Falling back to Mode A.")
-        # fallback needs indices, which are global here, so we let it fail or handle gracefully
-        return
+        raise RuntimeError(f"[Mode C] METAR API returned {resp.status_code}")
 
-    lines = resp.text.strip().split('\n')
-    data_lines = [l for l in lines if l and not l.startswith('#') and not l.lower().startswith('station')]
+    obs = pd.read_csv(io.StringIO(resp.text), comment='#', na_values=['M'])
+    if obs.empty or 'vsby' not in obs.columns:
+        raise RuntimeError("[Mode C] No METAR observations parsed. Response sample:\n" + resp.text[:500])
+    obs['valid'] = pd.to_datetime(obs['valid'])
+    obs['vis_m'] = pd.to_numeric(obs['vsby'], errors='coerce') * 1609.34     # statute miles -> m
+    obs['sknt'] = pd.to_numeric(obs['sknt'], errors='coerce')
+    obs['fog_wx'] = obs['wxcodes'].apply(_reports_fog_or_mist)
+    # Missing wind does not veto fog; only a reported strong wind does.
+    calm_enough = ~(obs['sknt'] >= max_wind_kt)
+    obs['is_fog'] = (obs['vis_m'] < threshold_m) & obs['fog_wx'] & calm_enough
+    obs = obs.dropna(subset=['vis_m']).set_index('valid').sort_index()
 
-    records = []
-    for line in data_lines:
-        parts = line.split(',')
-        if len(parts) < 3: continue
-        station_id, ts_str, vis_str = parts[0].strip(), parts[1].strip(), parts[2].strip()
-        try:
-            dt  = datetime.strptime(ts_str, '%Y-%m-%d %H:%M')
-            vis_miles = float(vis_str) if vis_str not in ('M', 'T', '') else np.nan
-            vis_metres = vis_miles * 1609.34
-            records.append({'datetime': dt, 'station': station_id, 'vis_m': vis_metres})
-        except (ValueError, TypeError): continue
-
-    if len(records) == 0:
-        print("  [Mode C] WARNING: No valid ASOS obs parsed. Response sample:")
-        print(resp.text[:500])
-        print("  [Mode C] Falling back to Mode A (T-Td spread).")
-        return
-
-    asos_df = pd.DataFrame(records)
-    asos_df.set_index('datetime', inplace=True)
-    asos_df.sort_index(inplace=True)
-
-    fog_labels = []
-    vis_values = []
+    fog_labels, vis_values, n_wind_vetoed = [], [], 0
     for t in times:
-        window = asos_df[
-            (asos_df.index >= t - timedelta(minutes=30)) &
-            (asos_df.index <= t + timedelta(minutes=30))
-        ]
-        if window.empty or window['vis_m'].isna().all():
+        window = obs.loc[t - timedelta(minutes=30):t + timedelta(minutes=30)]
+        if window.empty:
             fog_labels.append(-1)
             vis_values.append(np.nan)
-        else:
-            min_vis = window['vis_m'].min(skipna=True)
-            is_fog = min_vis < threshold_m
-            fog_labels.append(0 if is_fog else 1)
-            vis_values.append(min_vis)
+            continue
+        fog_labels.append(0 if window['is_fog'].any() else 1)
+        vis_values.append(window['vis_m'].min())
+        low_fog = (window['vis_m'] < threshold_m) & window['fog_wx']
+        if low_fog.any() and not window['is_fog'].any():
+            n_wind_vetoed += 1
 
     fog_labels = np.array(fog_labels)
-    valid_labels = fog_labels[fog_labels >= 0]
-    if len(valid_labels) == 0:
-        print("  [Mode C] ERROR: All timestamps missing ASOS obs. Skipping mode C fallback.")
-        return
-
-    majority = int(np.round(valid_labels.mean()))
-    fog_labels[fog_labels < 0] = majority
-    fog_labels = fog_labels.astype(int)
-
-    fog_count = (fog_labels == 0).sum()
-    total     = len(fog_labels)
-    missing   = (np.array(vis_values) != np.array(vis_values)).sum()
-    print(f"  [Mode C] Fog events: {fog_count}/{total} ({fog_count/total*100:.1f}%)  Missing filled: {missing}")
+    n_valid = int((fog_labels >= 0).sum())
+    if n_valid == 0:
+        raise RuntimeError("[Mode C] All timestamps are missing METAR observations")
+    fog_count = int((fog_labels == 0).sum())
+    print(f"  [Mode C] Fog events: {fog_count}/{n_valid} ({fog_count/n_valid*100:.1f}%)  "
+          f"missing: {len(fog_labels) - n_valid}  removed by wind rule: {n_wind_vetoed}")
 
     df = pd.DataFrame({
         'Date':    [t.strftime('%Y%m%d%H') for t in times],
         'VIS':     vis_values,
         'VIS_Cat': fog_labels
     })
-    path = os.path.join(output_target_dir, f"target{year}_24.csv")
-    df.to_csv(path, index=False)
-    print(f"  [Mode C] Targets saved -> {path}")
+    return df
 
 # ─── Main Pipeline ────────────────────────────────────────────────────────────
 if __name__ == "__main__":
@@ -441,41 +423,80 @@ if __name__ == "__main__":
     print("Computing KDTree interpolation indices for 32x32 regular grid...")
     indices, target_shape = get_interpolation_indices(ds)
     
-    for year in range(args.start_year, args.end_year + 1):
-        print(f"\nProcessing {year}...")
-        
-        # The Zarr dataset stores dates in a separate array called "dates"
-        times_array = pd.to_datetime(ds["dates"].values)
-        years_array = times_array.year
+    times_array = pd.to_datetime(ds["dates"].values)
+    step_hours = int(round(np.median(np.diff(times_array.values)) / np.timedelta64(1, 'h')))
+    if args.lead_hours % step_hours != 0:
+        raise ValueError(f"--lead_hours must be a multiple of the {step_hours} h data interval")
+    n_lead = args.lead_hours // step_hours
+    lead = args.lead_hours
+    if any(o % step_hours for o in offsets_hours):
+        raise ValueError(f"--history_hours must be multiples of the {step_hours} h data interval")
+    offset_steps = [o // step_hours for o in offsets_hours]
 
-        valid_idx = np.where(years_array == year)[0]
-        
+    years = ([int(y) for y in args.years.split(',')] if args.years
+             else range(args.start_year, args.end_year + 1))
+
+    for year in years:
+        print(f"\nProcessing {year}...")
+        valid_idx = np.where(times_array.year == year)[0]
         if len(valid_idx) == 0:
             raise ValueError(f"No data found for year {year} in Zarr store. Halting pipeline.")
-            
-        ds_slice = ds.isel(time=valid_idx)
-        
-        # Because loading a full year might exceed memory, we load it into memory here
-        # or we could compute it directly. Dask will handle the underlying chunking.
-        print("  Extracting and regridding features...")
-        data = extract_features(ds_slice, indices, target_shape)
 
-        for group, var_names in PHYSICAL_GROUPS.items():
-            if group == 'MIXED':
-                prefix = f"ERA5_MIXED_CUBE_{year}_24"
-            else:
-                prefix = f"ERA5_CUBE_{year}_{group}_24"
-            save_cube(data, prefix, var_names)
-        save_cube(data, f"ERA5_SST_CUBE_{year}", [SST_VAR], is_sst=True)
+        # Each input time t is labelled with fog at t + lead. Labels for the last
+        # inputs of the year come from the start of the next year; inputs whose
+        # label time lies beyond the end of the archive are dropped.
+        # History fields for the first inputs of the year come from the end of the
+        # previous year; inputs without the full history in the archive are dropped.
+        label_idx = valid_idx + n_lead
+        keep = (label_idx < len(times_array)) & (valid_idx + min(offset_steps) >= 0)
+        input_idx, label_idx = valid_idx[keep], label_idx[keep]
+        gaps = (times_array[label_idx] - times_array[input_idx]) != pd.Timedelta(hours=lead)
+        for o, k in zip(offsets_hours, offset_steps):
+            gaps |= (times_array[input_idx + k] - times_array[input_idx]) != pd.Timedelta(hours=o)
+        if gaps.any():
+            raise ValueError(f"{int(gaps.sum())} samples in {year} have input, history or label times "
+                             "at the wrong spacing (gap in the Zarr time axis)")
+        if (~keep).any():
+            print(f"  Dropping {int((~keep).sum())} inputs without a label {lead} h ahead "
+                  "or without the full input history.")
 
+        ds_label = ds.isel(time=label_idx)
         if args.target_mode == "A":
-            targets_mode_a(ds_slice, year, indices, target_shape, args.fog_threshold_spread)
+            df = targets_mode_a(ds_label, indices, target_shape, args.fog_threshold_spread)
         elif args.target_mode == "B":
-            targets_mode_b(ds_slice, year, indices, target_shape, args.fog_threshold_vis)
+            df = targets_mode_b(ds_label, indices, target_shape, args.fog_threshold_spread)
         elif args.target_mode == "C":
-            targets_mode_c(ds_slice, year, args.asos_stations, args.fog_threshold_vis)
+            df = targets_mode_c(ds_label, args.asos_stations, args.fog_threshold_vis, args.fog_max_wind_kt)
 
-        print(f"Finished {year}. Generated {data.shape[0]} samples.")
-    
+        # Keep labelled samples whose label time falls in the selected months.
+        label_months = times_array[label_idx].month
+        in_season = np.ones(len(df), bool) if months is None else np.isin(label_months, list(months))
+        mask = in_season & (df['VIS_Cat'].values >= 0)
+        print(f"  Keeping {int(mask.sum())}/{len(df)} samples "
+              f"({int((~in_season).sum())} outside selected months, "
+              f"{int((in_season & (df['VIS_Cat'].values < 0)).sum())} with no observation)")
+        input_idx = input_idx[mask]
+        df = df[mask].reset_index(drop=True)
+        if len(df) == 0:
+            raise ValueError(f"No samples left for {year} after filtering")
+
+        # Fetch every time needed (inputs and their history) once
+        needed = np.unique(np.concatenate([input_idx + k for k in offset_steps]))
+        print(f"  Extracting and regridding features for {len(needed)} times...")
+        features = extract_features(ds.isel(time=needed), indices, target_shape)
+        rows_per_offset = [np.searchsorted(needed, input_idx + k) for k in offset_steps]
+
+        n_samples = len(input_idx)
+        for group, var_names in PHYSICAL_GROUPS.items():
+            save_cube(features, rows_per_offset, f"ERA5_CUBE_{year}_{group}_{lead}", var_names)
+
+        assert len(df) == n_samples, "Targets and input cubes are misaligned"
+        df.insert(0, 'InputDate', [t.strftime('%Y%m%d%H') for t in times_array[input_idx]])
+        path = os.path.join(output_target_dir, f"target{year}_{lead}.csv")
+        df.to_csv(path, index=False)
+        print(f"  Targets saved -> {path}  (Date = label time, InputDate = input time)")
+
+        print(f"Finished {year}. Generated {n_samples} samples.")
+
     client.close()
     cluster.close()

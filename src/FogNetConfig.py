@@ -1,146 +1,165 @@
+"""
+Building blocks of FogNet, following Kamangir et al. (2021), "FogNet: A multiscale
+3D CNN with double-branch dense block and attention mechanism for fog prediction",
+Machine Learning with Applications 5, 100038.
+
+Tensors are PyTorch Conv3d layout (N, C, D, H, W): C = feature maps, D = the
+variable ("spectral") axis, H x W = the 32 x 32 grid. A paper kernel of
+1 x 1 x k (W x H x D) is therefore kernel_size=(k, 1, 1) here.
+
+Choices the paper leaves unspecified are marked "Unspecified in paper".
+"""
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
-class SpectralAttentionBlock(nn.Module):
-    def __init__(self, in_channels):
+GROWTH_RATE = 12     # filters per dense layer (Section 2.4.5)
+DENSE_LAYERS = 4     # layers per dense block (Fig. 3, Section 2.4.5)
+
+
+class DenseLayer(nn.Module):
+    """BN -> PReLU -> 3D convolution (Fig. 3)."""
+    def __init__(self, in_channels, kernel_size, padding):
         super().__init__()
-        self.maxpool = nn.AdaptiveMaxPool3d((1, 1, 1))
-        self.avgpool = nn.AdaptiveAvgPool3d((1, 1, 1))
-        self.dense = nn.Linear(in_channels, in_channels)
+        self.bn = nn.BatchNorm3d(in_channels)
+        self.prelu = nn.PReLU()
+        self.conv = nn.Conv3d(in_channels, GROWTH_RATE, kernel_size=kernel_size, padding=padding)
 
     def forward(self, x):
-        max_out = self.maxpool(x).view(x.size(0), -1)
-        avg_out = self.avgpool(x).view(x.size(0), -1)
-        sum_out = max_out + avg_out
-        attn = torch.sigmoid(self.dense(sum_out))
-        attn = attn.view(x.size(0), -1, 1, 1, 1)
+        return self.conv(self.prelu(self.bn(x)))
+
+
+class DenseBlock(nn.Module):
+    """
+    Four densely connected layers (Eq. 5): layer l sees the block input and the
+    outputs of all previous layers. The block returns the concatenated outputs of
+    its 4 layers, i.e. 4 x 12 = 48 feature maps, matching the 48-map outputs
+    given in Section 2.4.5 and Fig. 6.
+    """
+    def __init__(self, in_channels, kernel_size, padding):
+        super().__init__()
+        self.layers = nn.ModuleList([
+            DenseLayer(in_channels + i * GROWTH_RATE, kernel_size, padding)
+            for i in range(DENSE_LAYERS)
+        ])
+
+    def forward(self, x):
+        features = [x]
+        for layer in self.layers:
+            features.append(layer(torch.cat(features, dim=1)))
+        return torch.cat(features[1:], dim=1)
+
+
+class VariableDenseBlock(DenseBlock):
+    """Variable-wise dense block: kernel 1 x 1 x 9 along the variable axis."""
+    def __init__(self, in_channels):
+        super().__init__(in_channels, kernel_size=(9, 1, 1), padding=(4, 0, 0))
+
+
+class SpatialDenseBlock(DenseBlock):
+    """Spatial-wise dense block: kernel 3 x 3 x 1 over the horizontal grid."""
+    def __init__(self, in_channels):
+        super().__init__(in_channels, kernel_size=(1, 3, 3), padding=(0, 1, 1))
+
+
+class DimensionReduction(nn.Module):
+    """
+    1 x 1 x Depth convolution collapsing the variable axis to 1 (Section 2.4.5).
+    Unspecified in paper: BN + PReLU after the convolution.
+    """
+    def __init__(self, in_channels, out_channels, depth):
+        super().__init__()
+        self.conv = nn.Conv3d(in_channels, out_channels, kernel_size=(depth, 1, 1))
+        self.bn = nn.BatchNorm3d(out_channels)
+        self.prelu = nn.PReLU()
+
+    def forward(self, x):
+        return self.prelu(self.bn(self.conv(x)))
+
+
+class VariableAttention(nn.Module):
+    """
+    Variable-wise (channel) attention, Fig. 4:
+    M_c(F) = sigmoid(MLP(AvgPool(F)) + MLP(MaxPool(F))), with a shared MLP whose
+    hidden layer has C / L units.
+    Unspecified in paper: reduction ratio L (16, as in CBAM, Woo et al. 2018,
+    which the paper follows) and the hidden activation (ReLU, as in CBAM).
+    """
+    def __init__(self, channels, reduction=16):
+        super().__init__()
+        hidden = max(channels // reduction, 1)
+        self.mlp = nn.Sequential(
+            nn.Linear(channels, hidden),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden, channels),
+        )
+
+    def forward(self, x):
+        n, c = x.shape[:2]
+        avg = self.mlp(x.mean(dim=(2, 3, 4)))
+        mx = self.mlp(x.amax(dim=(2, 3, 4)))
+        attn = torch.sigmoid(avg + mx).view(n, c, 1, 1, 1)
         return x * attn
 
-class SpatialAttentionBlock(nn.Module):
-    def __init__(self, in_channels):
+
+class SpatialAttention(nn.Module):
+    """
+    Spatial-wise attention, Fig. 5:
+    M_s(F) = sigmoid(f_NxN([AvgPool(F); MaxPool(F)])), pooling along the channel axis.
+    Unspecified in paper: N (7, as in CBAM).
+    """
+    def __init__(self, kernel_size=7):
         super().__init__()
-        # Concat max and avg pool along depth (dim=2), so depth goes from 1 to 2
-        # Then Conv3d over depth to bring it back to 1, out_channels=1
-        self.conv = nn.Conv3d(in_channels=in_channels, out_channels=1, kernel_size=(2, 1, 1))
+        self.conv = nn.Conv3d(2, 1, kernel_size=(1, kernel_size, kernel_size),
+                              padding=(0, kernel_size // 2, kernel_size // 2))
 
     def forward(self, x):
-        # x is (N, C, D, H, W) where D=1
-        max_pool = F.max_pool3d(x, kernel_size=(1, 3, 3), stride=1, padding=(0, 1, 1))
-        avg_pool = F.avg_pool3d(x, kernel_size=(1, 3, 3), stride=1, padding=(0, 1, 1))
-        concat = torch.cat([max_pool, avg_pool], dim=2)
-        attn = self.conv(concat)
+        avg = x.mean(dim=1, keepdim=True)
+        mx = x.amax(dim=1, keepdim=True)
+        attn = torch.sigmoid(self.conv(torch.cat([avg, mx], dim=1)))
         return x * attn
 
-class SpectralDenseFactor(nn.Module):
-    def __init__(self, in_channels):
+
+class MultiscaleDilatedBlock(nn.Module):
+    """
+    Multiscale 3D dilated convolution block, Fig. 2: three parallel 3 x 3 x 3
+    convolutions with dilation 1, 2 and 3 ("same" padding), F filters each,
+    concatenated to 3F feature maps.
+    Unspecified in paper: BN + PReLU after each convolution.
+    """
+    def __init__(self, in_channels, filters):
         super().__init__()
-        self.bn = nn.BatchNorm3d(in_channels)
-        self.conv = nn.Conv3d(in_channels, 12, kernel_size=(7, 1, 1), padding=(3, 0, 0))
-        self.prelu = nn.PReLU()
+        self.branches = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv3d(in_channels, filters, kernel_size=3, dilation=d, padding=d),
+                nn.BatchNorm3d(filters),
+                nn.PReLU(),
+            )
+            for d in (1, 2, 3)
+        ])
 
     def forward(self, x):
-        return self.prelu(self.conv(self.bn(x)))
+        return torch.cat([branch(x) for branch in self.branches], dim=1)
 
-class SpectralDenseBlock(nn.Module):
-    def __init__(self, in_channels):
+
+class SSTDimensionReduction(nn.Module):
+    """
+    Group 5 dimension reduction, Fig. 6 (bottom): brings the 384 x 384 SST maps
+    down to the 32 x 32 grid while keeping the variable axis.
+      MaxPool 2 x 2, stride 3            -> 128 x 128 x D x 1
+      Conv 3 x 3 x 3, 32 filters, pool 2 ->  64 x  64 x D x 32
+      Conv 3 x 3 x 3,  1 filter,  pool 2 ->  32 x  32 x D x 1
+    Pooling acts on the horizontal axes only, since the output depth equals the
+    input depth in Fig. 6. Unspecified in paper: BN + PReLU after each convolution.
+    """
+    def __init__(self):
         super().__init__()
-        self.factor1 = SpectralDenseFactor(in_channels)
-        self.factor2 = SpectralDenseFactor(in_channels + 12)
-        self.factor3 = SpectralDenseFactor(in_channels + 24)
+        self.pool1 = nn.MaxPool3d(kernel_size=(1, 2, 2), stride=(1, 3, 3))
+        self.conv2 = nn.Sequential(nn.Conv3d(1, 32, kernel_size=3, padding=1), nn.BatchNorm3d(32), nn.PReLU())
+        self.pool2 = nn.MaxPool3d(kernel_size=(1, 2, 2), stride=(1, 2, 2))
+        self.conv3 = nn.Sequential(nn.Conv3d(32, 1, kernel_size=3, padding=1), nn.BatchNorm3d(1), nn.PReLU())
+        self.pool3 = nn.MaxPool3d(kernel_size=(1, 2, 2), stride=(1, 2, 2))
 
     def forward(self, x):
-        out1 = self.factor1(x)
-        concat1 = torch.cat([x, out1], dim=1)
-        out2 = self.factor2(concat1)
-        concat2 = torch.cat([concat1, out2], dim=1)
-        out3 = self.factor3(concat2)
-        concat3 = torch.cat([concat2, out3], dim=1)
-        return concat3
-
-class SpectralDenseReduction(nn.Module):
-    def __init__(self, in_channels):
-        super().__init__()
-        self.bn = nn.BatchNorm3d(in_channels)
-        self.conv = nn.Conv3d(in_channels, 12, kernel_size=(9, 1, 1), padding=(4, 0, 0))
-        self.prelu = nn.PReLU()
-
-    def forward(self, x):
-        return self.prelu(self.conv(self.bn(x)))
-
-class SpectralDenseBlockR(nn.Module):
-    def __init__(self, in_channels):
-        super().__init__()
-        self.factor1 = SpectralDenseReduction(in_channels)
-        self.factor2 = SpectralDenseReduction(in_channels + 12)
-        self.factor3 = SpectralDenseReduction(in_channels + 24)
-
-    def forward(self, x):
-        out1 = self.factor1(x)
-        concat1 = torch.cat([x, out1], dim=1)
-        out2 = self.factor2(concat1)
-        concat2 = torch.cat([concat1, out2], dim=1)
-        out3 = self.factor3(concat2)
-        concat3 = torch.cat([concat2, out3], dim=1)
-        return concat3
-
-class SpatialDenseFactor(nn.Module):
-    def __init__(self, in_channels):
-        super().__init__()
-        self.conv = nn.Conv3d(in_channels, 12, kernel_size=(1, 3, 3), padding=(0, 1, 1))
-        self.prelu = nn.PReLU()
-
-    def forward(self, x):
-        return self.prelu(self.conv(x))
-
-class SpatialDenseBlock(nn.Module):
-    def __init__(self, in_channels):
-        super().__init__()
-        self.factor1 = SpatialDenseFactor(in_channels)
-        self.factor2 = SpatialDenseFactor(in_channels + 12)
-        self.factor3 = SpatialDenseFactor(in_channels + 24)
-
-    def forward(self, x):
-        out1 = self.factor1(x)
-        concat1 = torch.cat([x, out1], dim=1)
-        out2 = self.factor2(concat1)
-        concat2 = torch.cat([concat1, out2], dim=1)
-        out3 = self.factor3(concat2)
-        concat3 = torch.cat([concat2, out3], dim=1)
-        return concat3
-
-class SSTDilationBlock(nn.Module):
-    def __init__(self, in_channels):
-        super().__init__()
-        self.bn = nn.BatchNorm3d(in_channels)
-        self.conv1 = nn.Conv3d(in_channels, 16, kernel_size=(1, 3, 3), dilation=(1, 1, 1), padding=(0, 1, 1))
-        self.prelu1 = nn.PReLU()
-        self.conv2 = nn.Conv3d(in_channels, 16, kernel_size=(1, 3, 3), dilation=(1, 3, 3), padding=(0, 3, 3))
-        self.prelu2 = nn.PReLU()
-        self.conv3 = nn.Conv3d(in_channels, 16, kernel_size=(1, 3, 3), dilation=(1, 5, 5), padding=(0, 5, 5))
-        self.prelu3 = nn.PReLU()
-
-    def forward(self, x):
-        x_norm = self.bn(x)
-        out1 = self.prelu1(self.conv1(x_norm))
-        out2 = self.prelu2(self.conv2(x_norm))
-        out3 = self.prelu3(self.conv3(x_norm))
-        return torch.cat([out1, out2, out3], dim=1)
-
-class GroupDilationBlock(nn.Module):
-    def __init__(self, in_channels):
-        super().__init__()
-        self.bn = nn.BatchNorm3d(in_channels)
-        self.conv1 = nn.Conv3d(in_channels, 16, kernel_size=(3, 3, 3), dilation=(1, 1, 1), padding=(1, 1, 1))
-        self.prelu1 = nn.PReLU()
-        self.conv2 = nn.Conv3d(in_channels, 16, kernel_size=(3, 3, 3), dilation=(3, 3, 3), padding=(3, 3, 3))
-        self.prelu2 = nn.PReLU()
-        self.conv3 = nn.Conv3d(in_channels, 16, kernel_size=(3, 3, 3), dilation=(5, 5, 5), padding=(5, 5, 5))
-        self.prelu3 = nn.PReLU()
-
-    def forward(self, x):
-        x_norm = self.bn(x)
-        out1 = self.prelu1(self.conv1(x_norm))
-        out2 = self.prelu2(self.conv2(x_norm))
-        out3 = self.prelu3(self.conv3(x_norm))
-        return torch.cat([out1, out2, out3], dim=1)
+        x = self.pool1(x)
+        x = self.pool2(self.conv2(x))
+        return self.pool3(self.conv3(x))

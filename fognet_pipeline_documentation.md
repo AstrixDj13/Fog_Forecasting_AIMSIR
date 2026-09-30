@@ -6,26 +6,35 @@ This document provides a comprehensive overview of the `fognet_base_case` pipeli
 
 ## 1. Input Data & Variables
 
-The model ingests 3D spatial grids of **ERA5 Reanalysis** variables (N320 Zarr store, 6-hourly), split into non-overlapping, physically motivated groups (`PHYSICAL_GROUPS` in `prepare_base_case_data.py`). Pressure-level variables use the 12 levels 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150 and 100 hPa.
+The model ingests 3D spatial grids of **ERA5 Reanalysis** variables (N320 Zarr store, 6-hourly), organised into the paper's five physics-based predictor groups (`PHYSICAL_GROUPS` in `prepare_base_case_data.py`; Kamangir et al., 2021, Table 1 and Section 2.2).
 
-* **G1 — Dynamics (26 channels):** `u10`, `v10` and U/V wind at every pressure level.
-* **G2 — Moisture (12 channels):** Specific humidity `q` at every pressure level.
-* **G3 — Thermodynamics (14 channels):** `t2m`, `d2m` and temperature at every pressure level.
-* **G4 — Vertical motion / stability (25 channels):** Vertical velocity `w` and geopotential `z` at every pressure level, plus surface geopotential.
-* **Mixed Group (6 channels):** `lsm`, `msl`, `skt`, `sp`, `tcwv`, `tp`.
-* **SST Group (1 channel):** Skin temperature `skt`, ERA5's closest analogue to sea surface temperature, embedded in a 383×383 array.
+| Cube | Channels per input time | Predictors |
+|---|---|---|
+| PhG1 — Wind | 10 | U at 10 m and on levels, V at 10 m and on levels |
+| PhG2 — Turbulence / moisture | 4 | Specific humidity on levels |
+| PhG3 — Thermodynamic profile | 11 | T at 2 m and on levels, Td at 2 m, RH at 2 m and on levels |
+| PhG4 — Moisture / microphysics | 7 | Surface specific humidity, T − Td at 2 m, T at the LCL, vertical velocity on levels |
+| PhG5 — Sea surface (384×384 in the model) | 3 | SST, Td2m − SST, T2m − SST |
+
+Pressure levels: 1000, 925, 850 and 700 hPa, the available levels in the paper's surface–700 hPa layer.
+
+RH, surface specific humidity, T at the LCL (Bolton 1980) and the SST differences are derived from `2t`, `2d`, `sp`, `skt`, `t` and `q`. SST is ERA5 skin temperature, which is SST over the sea and surface skin temperature over land, as the paper uses to fill land points. Paper predictors with no ERA5 source are omitted: friction velocity (G1), TKE (G2) and visibility (G4). Group 5 is stored at 32×32 and bicubic-upsampled to 384×384 inside FogNet (paper Section 2.4.7), which keeps the stored cubes small.
+
+**Input times.** Each group stacks its predictors at *t* − 12 h, *t* − 6 h and *t* along the variable axis (`--history_hours`, default `6,12`), oldest first, as the paper stacks the predictors of several NAM times (Section 2.2). Channel counts are per input time; with three times the cubes hold 30, 12, 33, 21 and 9 channels (105 in total). ERA5 is 6-hourly, so these are the two previous analyses; no future fields are used.
+
+Inputs are standardised per variable with the mean and standard deviation of the training years (saved as `norm_stats.npz` next to the trained model).
 
 ### Data Format & Preprocessing
 * The continuous ERA5 data is cropped to the Irish domain bounding box: `50.12°N to 53.52°N` and `-11.29°W to -5.69°W`.
-* **Resolution:** The spatial grids are interpolated to a fixed `32x32` grid (with the SST branch at `383x383`).
-* **Spatio-Temporal Shape:** Model inputs are of the shape `(Batch, 32, 32, Channels)`.
+* **Resolution:** The spatial grids are interpolated to a fixed `32x32` grid; FogNet resamples Group 5 to `384x384`.
+* **Shape:** Each group is saved as `(Time, H, W, Variables)`; the model receives `(Batch, 1, Variables, H, W)` per group.
 * Preprocessing scripts bundle these channels into `.npz` files for rapid dataloader ingestion.
 
 ---
 
 ## 2. Target Variable (Labels)
 
-The predictive target for the model is binary visibility classification.
+The predictive target for the model is binary visibility classification at a **forecast lead time**: inputs at time *t* are labelled with the fog state at *t* + `lead_hours` (default 24 h, matching the paper's 24 h model). Each target CSV stores `InputDate` and `Date` (the label time). Unlike the paper, whose inputs include NAM forecasts valid up to the target time, the ERA5 inputs are analyses at *t* only.
 > [!IMPORTANT]
 > **FogNet Convention:** 
 > Class `0` = Fog Event (Visibility < Threshold)
@@ -45,41 +54,48 @@ Due to the lack of continuous, uniform gridded visibility data, the pipeline sup
 
 ### Mode C: Ground Truth ASOS Stations (Recommended)
 * **Source:** Real-world METAR/ASOS weather station reports from the **Iowa State Mesonet API**.
-* **Stations:** `EINN` (Shannon), `EIDW` (Dublin), `EIKN` (Knock), `EIWF` (Waterford), `EGAC` (Belfast).
+* **Station:** `EICK` (Cork), a single-station target like the paper's KRAS. Cork lies inside the ERA5 domain and is the second-foggiest Irish airport (~98 fog days/yr, 1991–2020, Met Éireann). Knock (EIKN), the foggiest, lies north of the domain (53.91°N > 53.52°N). Other stations can be given with `--asos_stations`; a time is then fog if any of them reports fog.
 * **API Processing:** 
   1. The pipeline calls `https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py`.
-  2. Queries the specific `ICAO` station codes for the variable `vsby` (visibility in statute miles).
-  3. Converts `vsby` to meters (`vsby * 1609.34`).
+  2. Requests visibility (`vsby`, statute miles, converted to metres), wind speed (`sknt`, kt) and present weather (`wxcodes`).
 * **Timestamp Alignment:** 
-  For every 6-hourly ERA5 timestamp (e.g., 00:00, 06:00 UTC), the script scans a **±30-minute window** in the downloaded ASOS records.
-* **Fog Identification:** 
-  It calculates the `min()` visibility across all reporting stations in that window. If *any* station drops below `1000m`, the entire region for that timestamp is flagged as a Fog event (`Class = 0`). Otherwise, it is labeled Non-Fog (`Class = 1`). Missing data is back-filled using the regional majority class.
+  For every 6-hourly label time, the script scans a **±30-minute window** of METAR reports.
+* **Fog Identification:** A time is Fog (`Class = 0`) if a report in the window has
+  1. visibility below `1000 m` (`--fog_threshold_vis`),
+  2. a fog or mist weather code (`FG`, `BCFG`, `MIFG`, `PRFG`, `FZFG`, `BR`; not `VCFG`), as in the paper (Section 2.3), so low visibility from rain, snow or haze is not fog, and
+  3. wind speed below `15 kt` (`--fog_max_wind_kt`), following Met Éireann advice that winds of 15–20 kt do not occur with fog.
+
+  Otherwise it is Non-Fog (`Class = 1`). Times with no valid report are **dropped**, not imputed, as in the paper (Section 3.3).
+* **Season:** all months are used, since fog at Cork varies little through the year (Met Éireann); `--months` can restrict the label months.
 
 ---
 
 ## 3. Model Architecture
 
-The core model is a **3D Convolutional Neural Network (3D-CNN)** natively ported from Keras to **PyTorch**.
+The model is a PyTorch implementation of **FogNet** as described in Kamangir et al. (2021), Section 2.4 and Fig. 6 (`src/FogNet.py`, `src/FogNetConfig.py`). It is the benchmark for later models, so the architecture follows the paper; only the group contents are adapted to ERA5.
 
-* **Input Branches:** Separate 3D convolutional blocks process each spatial group independently (G1, G2, G3, G4, Mixed, SST).
-* **Spatial Feature Extraction:** Successive `Conv3D` and `MaxPool3D` layers compress the 32x32 spatial domain into high-dimensional feature vectors.
-* **Fusion:** The latent representations of all branches are flattened and concatenated.
-* **Classification Head:** A series of dense linear layers, interspersed with Dropout, funnel the concatenated features into a final 2-node output layer representing the logits for Fog and Non-Fog classes.
+* **Five predictor groups:** G1–G4 at 32×32, and Group 5 (sea surface), bicubic-upsampled from 32×32 to 384×384 and reduced back to 32×32 by max-pool stride 3 and two 3×3×3 conv + 2×2 pool stages (Fig. 6).
+* **Two parallel branches per group:**
+  * *Variable-wise:* dense block (4 layers, 1×1×9 kernels, 12 filters each → 48 maps) → 1×1×Depth reduction → variable-wise (channel) attention with a shared bottleneck MLP.
+  * *Spatial-wise:* 1×1×Depth reduction of the raw input → dense block (4 layers, 3×3×1 kernels → 48 maps) → spatial attention (channel-axis avg/max pooling, 7×7 conv, sigmoid).
+* **Fusion:** the five variable-wise outputs are concatenated (32×32×5×48), and so are the five spatial-wise outputs. Each goes through a multiscale 3D dilated block (3×3×3 kernels, dilation 1/2/3, 48 filters each → 144 maps) and global average pooling.
+* **Classification head:** the 144 + 144 = 288 features are concatenated, passed through dropout and a linear layer giving fog/non-fog logits.
+* **Details not given in the paper** (reduction ratio 16 and 7×7 kernel, as in CBAM; BN + PReLU after the reduction, dilated and SST convolutions) are marked "Unspecified in paper" in the code.
 
 ---
 
 ## 4. Loss Function & Hyperparameters
 
-* **Loss Function:** `nn.CrossEntropyLoss` 
-  * Because fog is a rare meteorological event (often < 5% of the dataset), the dataset is heavily imbalanced.
-  * To prevent the model from blindly predicting "Non-Fog" 100% of the time, **Inverse-Frequency Class Weights** are dynamically calculated at runtime using `np.bincount` and injected directly into the CrossEntropyLoss criterion.
-* **Optimizer:** Adam
+Defaults follow Kamangir et al. (2021), Table 2 (24 h lead time) and Section 2.4.6.
+
+* **Loss Function:** `nn.CrossEntropyLoss`, unweighted. As in the paper, class imbalance is handled by choosing the probability threshold that maximises the skill score on the training data, not by weighting the loss. `--class_weights` enables inverse-frequency class weights as an optional, non-paper variant.
+* **Optimizer:** Adam, with the learning rate reduced by 10× when validation loss plateaus for 4 epochs (the paper's "dynamic learning rate").
 * **Learning Rate:** `0.0009`
-* **Weight Decay (L2 Penalty):** `0.001`
-* **Filters:** `24` (Base convolution depth)
-* **Dropout Rate:** `0.3` (To prevent overfitting)
+* **L2 Penalty:** `0.001` × Σw² over convolution weights only (implemented as Adam weight decay of `0.002` on those weights).
+* **Filters:** `48` feature maps per branch
+* **Dropout Rate:** `0.4`
 * **Batch Size:** `32`
-* **Early Stopping Patience:** `5` Epochs
+* **Epochs:** `50`, with **early stopping** on validation loss (patience `5`).
 
 ---
 

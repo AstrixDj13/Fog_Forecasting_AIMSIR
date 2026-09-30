@@ -21,26 +21,35 @@ This work builds on the original FogNet architecture:
 
 Inputs come from the ERA5 N320 Zarr store (`aifs-ea-an-oper-0001-mars-n320-1979-2023-6h-v8.zarr`) on S3, regridded by nearest neighbour to a 32×32 grid over `50.12–53.52°N, 11.29–5.69°W`.
 
-`prepare_base_case_data.py` splits the 83 ERA5 variables into non-overlapping, physically motivated groups (`PHYSICAL_GROUPS`):
+`prepare_base_case_data.py` builds the paper's five physics-based predictor groups (Table 1 and Section 2.2 of Kamangir et al., 2021) from 26 ERA5 variables (`PHYSICAL_GROUPS`):
 
-| Cube | Channels | Variables |
+| Cube | Channels per input time | Predictors |
 |---|---|---|
-| PhG1 — Dynamics | 26 | `u10, v10`, U/V at 12 pressure levels |
-| PhG2 — Moisture | 12 | `q` at 12 pressure levels |
-| PhG3 — Thermodynamics | 14 | `t2m, d2m`, T at 12 pressure levels |
-| PhG4 — Vertical motion / stability | 25 | `w`, `z` at 12 pressure levels, surface `z` |
-| MIXED — Surface diagnostics | 6 | `lsm, msl, skt, sp, tcwv, tp` |
-| SST | 1 | `skt`, embedded in a 383×383 array |
+| PhG1 — Wind | 10 | U at 10 m and on levels, V at 10 m and on levels |
+| PhG2 — Turbulence / moisture | 4 | Specific humidity on levels |
+| PhG3 — Thermodynamic profile | 11 | T at 2 m and on levels, Td at 2 m, RH at 2 m and on levels |
+| PhG4 — Moisture / microphysics | 7 | Surface specific humidity, T − Td at 2 m, T at the LCL, vertical velocity on levels |
+| PhG5 — Sea surface (384×384 in the model) | 3 | SST, Td2m − SST, T2m − SST |
 
-Pressure levels: 1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100 hPa.
+Pressure levels: 1000, 925, 850 and 700 hPa, the available levels in the paper's surface–700 hPa layer.
+
+RH, surface specific humidity, T at the LCL (Bolton 1980) and the SST differences are derived from `2t`, `2d`, `sp`, `skt`, `t` and `q`. SST is ERA5 skin temperature, which is SST over the sea and surface skin temperature over land, as the paper uses to fill land points. Paper predictors with no ERA5 source are omitted: friction velocity (G1), TKE (G2) and visibility (G4). Group 5 is stored at 32×32 and bicubic-upsampled to 384×384 inside FogNet (paper Section 2.4.7), which keeps the stored cubes small.
+
+**Input times.** Each group stacks its predictors at *t* − 12 h, *t* − 6 h and *t* along the variable axis (`--history_hours`, default `6,12`), oldest first, as the paper stacks the predictors of several NAM times (Section 2.2). Channel counts are per input time; with three times the cubes hold 30, 12, 33, 21 and 9 channels (105 in total). ERA5 is 6-hourly, so these are the two previous analyses; no future fields are used.
+
+Inputs are standardised per variable with the mean and standard deviation of the training years (saved as `norm_stats.npz` next to the trained model).
 
 Fog labels (`--target_mode`):
 
 - **A** — area-mean T2m − Td2m spread below a threshold
 - **B** — low cloud cover and T − Td spread (falls back to A if `lcc` is absent)
-- **C** — ASOS/METAR visibility from the Iowa State Mesonet API
+- **C** — METAR reports from the Iowa State Mesonet API, Cork (EICK) by default: fog if visibility < 1000 m with an FG/BR weather code and wind < 15 kt; times with no report are dropped
+
+All months are used by default, since fog at Cork varies little through the year (Met Éireann); `--months` can restrict the label months.
 
 Labels follow the FogNet convention: 0 = fog, 1 = non-fog.
+
+**Lead time.** Inputs at time *t* are labelled with fog at *t* + `--lead_hours` (default 24, set as `LEAD_HOURS` in `run_base_case.sh`), so the model forecasts rather than nowcasts. Each target CSV records both times: `InputDate` (input) and `Date` (label). Labels for late-December inputs come from the following January; inputs with no label within the archive are dropped.
 
 ## Quickstart
 
@@ -65,8 +74,7 @@ Individual steps:
     │   ├── ERA5_CUBE_2019_PhG2_24.npz
     │   ├── ERA5_CUBE_2019_PhG3_24.npz
     │   ├── ERA5_CUBE_2019_PhG4_24.npz
-    │   ├── ERA5_MIXED_CUBE_2019_24.npz
-    │   └── ERA5_SST_CUBE_2019.npz
+    │   └── ERA5_CUBE_2019_PhG5_24.npz
     └── TARGET
         └── target2019_24.csv
 

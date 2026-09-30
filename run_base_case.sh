@@ -14,9 +14,17 @@ VAL_YEARS="2018,2020"
 TEST_YEARS="2022"
 
 TARGET_MODE="C"
-ASOS_STATIONS="EINN,EIDW,EIKN,EIWF,EGAC"
+# Forecast lead time: inputs at time t are labelled with fog at t + LEAD_HOURS
+LEAD_HOURS=24
+# Fog label station: Cork (inside the ERA5 domain; second-foggiest Irish airport, ~98 fog days/yr)
+ASOS_STATIONS="EICK"
+# Months of the label time to keep. Cork fog varies little through the year
+# (Met Eireann), so all months are used.
+MONTHS="all"
+# Input history: fields at t-12 h and t-6 h are stacked with those at t
+HISTORY_HOURS="6,12"
 BATCH_SIZE=32
-EPOCHS=30
+EPOCHS=50
 
 export PYTHONPATH="$HOME/persistent_packages:$PYTHONPATH"
 export LD_LIBRARY_PATH=/lib64:/usr/lib64:$LD_LIBRARY_PATH
@@ -30,8 +38,8 @@ echo "[STEP 1] Checking data availability for years $START_YEAR to $END_YEAR..."
 DATA_MISSING=0
 MISSING_YEARS=""
 for YEAR in $(seq $START_YEAR $END_YEAR); do
-    PROBE="./data/24HOURS/INPUT/ERA5_CUBE_${YEAR}_PhG1_24.npz"
-    TARGET="./data/24HOURS/TARGET/target${YEAR}_24.csv"
+    PROBE="./data/${LEAD_HOURS}HOURS/INPUT/ERA5_CUBE_${YEAR}_PhG1_${LEAD_HOURS}.npz"
+    TARGET="./data/${LEAD_HOURS}HOURS/TARGET/target${YEAR}_${LEAD_HOURS}.csv"
     if [ ! -f "$PROBE" ] || [ ! -f "$TARGET" ]; then
         DATA_MISSING=1
         MISSING_YEARS="$MISSING_YEARS $YEAR"
@@ -49,6 +57,9 @@ else
     python prepare_base_case_data.py \
         --years "$MISSING_YEARS_CSV" \
         --target_mode $TARGET_MODE \
+        --lead_hours $LEAD_HOURS \
+        --months "$MONTHS" \
+        --history_hours "$HISTORY_HOURS" \
         --asos_stations $ASOS_STATIONS
 fi
 
@@ -77,6 +88,7 @@ python src/train.py \
     --name "BaseCase_S3" \
     --directory "./data/" \
     --output_directory "./base_case_output" \
+    --time_horizon $LEAD_HOURS \
     --train_years "$TRAIN_YEARS" \
     --val_years "$VAL_YEARS" \
     --test_years "$TEST_YEARS" \

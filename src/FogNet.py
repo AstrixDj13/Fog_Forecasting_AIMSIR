@@ -1,116 +1,84 @@
+"""
+FogNet (Kamangir et al., 2021), Section 2.4.5 and Fig. 6.
+
+Each of the 5 predictor groups is processed by two parallel branches:
+  variable-wise: dense block (1x1x9) -> 1x1xDepth reduction -> variable attention
+  spatial-wise:  1x1xDepth reduction -> dense block (3x3x1) -> spatial attention
+The 5 variable-wise outputs and the 5 spatial-wise outputs are concatenated along
+the variable axis (32 x 32 x 5 x 48 each), passed through one multiscale dilated
+block per branch (-> 144 maps), globally average pooled, concatenated (288
+features) and classified.
+
+Group 5 is the sea-surface cube (SST, DPT-SST, TMP-SST). It arrives at 32 x 32,
+is resampled to the paper's 384 x 384 grid with bicubic interpolation (Section
+2.4.7; done here rather than on disk to keep the stored cubes small), and is then
+reduced back to 32 x 32 by the Group 5 dimension reduction of Fig. 6.
+"""
 import torch
 import torch.nn as nn
-from FogNetConfig import *
+import torch.nn.functional as F
+from FogNetConfig import (DENSE_LAYERS, GROWTH_RATE, VariableDenseBlock, SpatialDenseBlock,
+                          DimensionReduction, VariableAttention, SpatialAttention,
+                          MultiscaleDilatedBlock, SSTDimensionReduction)
+
+SST_GRID = 384   # high-resolution grid of Group 5 (paper Section 2.4.7)
+
 
 class FogNetGroup(nn.Module):
-    def __init__(self, in_channels, depth, filters):
+    """Double-branch feature extraction for one predictor group of depth `depth`."""
+    def __init__(self, depth, filters):
         super().__init__()
-        self.spectral_dense = SpectralDenseBlock(in_channels)
-        dense_out_channels = in_channels + 36
-        
-        self.spec_conv = nn.Conv3d(dense_out_channels, filters, kernel_size=(depth, 1, 1))
-        self.spec_bn = nn.BatchNorm3d(filters)
-        self.spec_prelu = nn.PReLU()
-        self.spec_attn = SpectralAttentionBlock(filters)
-        
-        self.spatial_dense = SpatialDenseBlock(filters)
-        self.spatial_attn = SpatialAttentionBlock(filters + 36)
+        dense_out = DENSE_LAYERS * GROWTH_RATE
+
+        self.var_dense = VariableDenseBlock(1)
+        self.var_reduce = DimensionReduction(dense_out, filters, depth)
+        self.var_attn = VariableAttention(filters)
+
+        self.spat_reduce = DimensionReduction(1, 1, depth)
+        self.spat_dense = SpatialDenseBlock(1)
+        self.spat_attn = SpatialAttention()
 
     def forward(self, x):
-        x = self.spectral_dense(x)
-        x = self.spec_conv(x)
-        x = self.spec_bn(x)
-        x = self.spec_prelu(x)
-        spec_A = self.spec_attn(x)
-        
-        spat_out = self.spatial_dense(spec_A)
-        spat_A = self.spatial_attn(spat_out)
-        return spec_A, spat_A
+        # x: (N, 1, D, 32, 32)
+        var = self.var_attn(self.var_reduce(self.var_dense(x)))       # (N, F,  1, 32, 32)
+        spat = self.spat_attn(self.spat_dense(self.spat_reduce(x)))   # (N, 48, 1, 32, 32)
+        return var, spat
+
 
 class FogNet(nn.Module):
-    def __init__(self, input_G1_shape, input_G2_shape, input_G3_shape, input_G4_shape, input_mixed_shape, input_mur_shape, filters, dropout, num_classes):
+    def __init__(self, input_G1_shape, input_G2_shape, input_G3_shape, input_G4_shape,
+                 input_G5_shape, filters, dropout, num_classes):
         super().__init__()
-        self.num_classes = num_classes
-        self.filters = filters
-        self.dropout = dropout
-        
-        # PyTorch shapes are (N, C, D, H, W)
-        # So depth is at dimension 2
-        g1_depth = input_G1_shape[1] # Actually shape tuple is (C, D, H, W) without batch. So D is index 1.
-        g2_depth = input_G2_shape[1]
-        g3_depth = input_G3_shape[1]
-        g4_depth = input_G4_shape[1]
-        mixed_depth = input_mixed_shape[1]
-        
-        # MUR Branch
-        self.mur_block = SSTDilationBlock(1)
-        self.mur_pool1 = nn.MaxPool3d(kernel_size=(1, 2, 2), stride=(1, 3, 3))
-        self.mur_conv2 = nn.Conv3d(48, 32, kernel_size=(1, 3, 3), padding=(0, 1, 1))
-        self.mur_bn2 = nn.BatchNorm3d(32)
-        self.mur_prelu2 = nn.PReLU()
-        self.mur_pool2 = nn.MaxPool3d(kernel_size=(1, 2, 2), stride=(1, 2, 2))
-        
-        self.mur_conv3 = nn.Conv3d(32, 1, kernel_size=(1, 3, 3), padding=(0, 1, 1))
-        self.mur_bn3 = nn.BatchNorm3d(1)
-        self.mur_prelu3 = nn.PReLU()
-        self.mur_pool3 = nn.MaxPool3d(kernel_size=(1, 2, 2), stride=(1, 2, 2))
-        
-        # Groups
-        self.g1 = FogNetGroup(1, g1_depth, filters)
-        self.g2 = FogNetGroup(1, g2_depth, filters)
-        self.g3 = FogNetGroup(1, g3_depth, filters)
-        self.g4 = FogNetGroup(1, g4_depth, filters)
-        self.mixed_g = FogNetGroup(1, mixed_depth + 1, filters) # MUR adds 1 to depth
-        
-        # Multi Dilation
-        self.spec_multi = GroupDilationBlock(filters)
-        self.spat_multi = GroupDilationBlock(filters + 36)
-        
-        self.spec_pool = nn.AdaptiveAvgPool3d((1, 1, 1))
-        self.spat_pool = nn.AdaptiveAvgPool3d((1, 1, 1))
-        
-        self.spec_drop = nn.Dropout(dropout)
-        self.spat_drop = nn.Dropout(dropout)
-        
-        # Final classification
-        # Dilation outputs 48 channels each. Total = 96
-        self.classifier = nn.Linear(96, num_classes)
+        # Shapes are (C, D, H, W) without the batch dimension; D is the group depth.
+        self.sst_reduce = SSTDimensionReduction()
 
-    def forward(self, x_g1, x_g2, x_g3, x_g4, x_mixed, x_mur):
-        # MUR Branch
-        mur = self.mur_block(x_mur)
-        mur = self.mur_pool1(mur)
-        mur = self.mur_prelu2(self.mur_bn2(self.mur_conv2(mur)))
-        mur = self.mur_pool2(mur)
-        mur = self.mur_prelu3(self.mur_bn3(self.mur_conv3(mur)))
-        mur = self.mur_pool3(mur)
-        
-        # Mixed Branch
-        # mixed is (N, 1, D, 32, 32), mur is (N, 1, 1, 32, 32)
-        x_mixed = torch.cat([x_mixed, mur], dim=2)
-        
-        spec_1, spat_1 = self.g1(x_g1)
-        spec_2, spat_2 = self.g2(x_g2)
-        spec_3, spat_3 = self.g3(x_g3)
-        spec_4, spat_4 = self.g4(x_g4)
-        spec_m, spat_m = self.mixed_g(x_mixed)
-        
-        # Concat along depth (dim=2)
-        spec_all = torch.cat([spec_1, spec_2, spec_3, spec_4, spec_m], dim=2)
-        spat_all = torch.cat([spat_1, spat_2, spat_3, spat_4, spat_m], dim=2)
-        
-        spec_multi = self.spec_multi(spec_all)
-        spat_multi = self.spat_multi(spat_all)
-        
-        spec_pool = self.spec_pool(spec_multi).view(x_g1.size(0), -1)
-        spat_pool = self.spat_pool(spat_multi).view(x_g1.size(0), -1)
-        
-        spec_out = self.spec_drop(spec_pool)
-        spat_out = self.spat_drop(spat_pool)
-        
-        final_concat = torch.cat([spec_out, spat_out], dim=1) # Concat along channel/feature dim
-        
-        out = self.classifier(final_concat)
-        
-        # No softmax because PyTorch CrossEntropyLoss expects raw logits
-        return out
+        self.g1 = FogNetGroup(input_G1_shape[1], filters)
+        self.g2 = FogNetGroup(input_G2_shape[1], filters)
+        self.g3 = FogNetGroup(input_G3_shape[1], filters)
+        self.g4 = FogNetGroup(input_G4_shape[1], filters)
+        self.g5 = FogNetGroup(input_G5_shape[1], filters)
+
+        self.var_dilated = MultiscaleDilatedBlock(filters, filters)
+        self.spat_dilated = MultiscaleDilatedBlock(DENSE_LAYERS * GROWTH_RATE, filters)
+        self.pool = nn.AdaptiveAvgPool3d(1)
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(2 * 3 * filters, num_classes)
+
+    def forward(self, x_g1, x_g2, x_g3, x_g4, x_g5):
+        # Group 5: (N, 1, D, 32, 32) -> bicubic (N, 1, D, 384, 384) -> reduction (N, 1, D, 32, 32)
+        n, c, d, h, w = x_g5.shape
+        x_g5 = F.interpolate(x_g5.reshape(n, c * d, h, w), size=(SST_GRID, SST_GRID),
+                             mode='bicubic', align_corners=False).reshape(n, c, d, SST_GRID, SST_GRID)
+        x_g5 = self.sst_reduce(x_g5)
+
+        outs = [g(x) for g, x in zip((self.g1, self.g2, self.g3, self.g4, self.g5),
+                                     (x_g1, x_g2, x_g3, x_g4, x_g5))]
+        var_all = torch.cat([v for v, _ in outs], dim=2)    # (N, F,  5, 32, 32)
+        spat_all = torch.cat([s for _, s in outs], dim=2)   # (N, 48, 5, 32, 32)
+
+        var_feat = self.pool(self.var_dilated(var_all)).flatten(1)     # (N, 3F)
+        spat_feat = self.pool(self.spat_dilated(spat_all)).flatten(1)  # (N, 3F)
+
+        features = self.dropout(torch.cat([var_feat, spat_feat], dim=1))
+        # Raw logits; CrossEntropyLoss applies the softmax.
+        return self.classifier(features)
