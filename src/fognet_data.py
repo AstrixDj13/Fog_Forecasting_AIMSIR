@@ -3,7 +3,7 @@ Loading of FogNet input cubes, shared by training, evaluation and XAI so that al
 three apply exactly the same transform.
 
 Each year has one cube per predictor group, written by prepare_base_case_data.py:
-    ERA5_CUBE_{year}_PhG{1..5}_{horizon}.npz   array (T, H, W, D)
+    ERA5_CUBE_{year}_PhG{1..5}_{horizon}.npy   array (T, H, W, D), uncompressed
 All groups are 32 x 32; FogNet resamples PhG5 (sea surface) to 384 x 384 itself.
 D stacks each group's predictors at every input time (e.g. t-12 h, t-6 h, t).
 
@@ -19,7 +19,7 @@ import torch
 from torch.utils.data import Dataset
 
 GROUPS = ['PhG1', 'PhG2', 'PhG3', 'PhG4', 'PhG5']
-CUBE_TEMPLATE = "ERA5_CUBE_{year}_{group}_{horizon}.npz"
+CUBE_TEMPLATE = "ERA5_CUBE_{year}_{group}_{horizon}.npy"
 
 
 def cube_files(cube_dir, years, horizon):
@@ -29,11 +29,8 @@ def cube_files(cube_dir, years, horizon):
 
 
 def load_cube(path):
-    """Load a cube, preferring an uncompressed .npy (memory-mapped) next to the .npz."""
-    npy_path = path.replace('.npz', '.npy')
-    if os.path.exists(npy_path):
-        return np.load(npy_path, mmap_mode='r')
-    return np.load(path)['arr_0']
+    """Memory-map a cube: rows are read from disk on demand, not loaded up front."""
+    return np.load(path, mmap_mode='r')
 
 
 def compute_norm_stats(file_groups, chunk=64):
@@ -74,8 +71,8 @@ class FogNetDataset(Dataset):
     Lazily loads the 5 group cubes for a list of years and yields
     ((x_g1, ..., x_g5), label), each x of shape (1, D, H, W), standardised.
 
-    Compressed .npz files cannot be memory-mapped, so each file is decompressed
-    once and kept in an LRU cache of max_cache_files years per group.
+    Cubes are memory-mapped; an LRU cache keeps the open maps of up to
+    max_cache_files years per group.
     """
     def __init__(self, file_groups, labels, norm_stats, max_cache_files=None, log=None):
         assert len(file_groups) == len(GROUPS)

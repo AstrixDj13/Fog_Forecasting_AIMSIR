@@ -232,7 +232,12 @@ def save_cube(features, rows_per_offset, prefix, var_names):
     rows_per_offset: for each input time, the row of `features` for every sample.
     """
     cube = np.stack([features[v][rows] for rows in rows_per_offset for v in var_names], axis=-1)
-    np.savez_compressed(os.path.join(output_input_dir, f"{prefix}.npz"), cube.astype(np.float32))
+    # Uncompressed .npy so training can memory-map it. Written to a temporary file
+    # and renamed, so an interrupted run never leaves a truncated cube behind.
+    path = os.path.join(output_input_dir, f"{prefix}.npy")
+    with open(path + ".tmp", "wb") as fh:
+        np.save(fh, cube.astype(np.float32))
+    os.replace(path + ".tmp", path)
 
 # ─── Target Mode A: T-Td Spread ──────────────────────────────────────────────
 def targets_mode_a(ds_slice, indices, target_shape, threshold_k):

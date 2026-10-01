@@ -28,7 +28,7 @@ Inputs are standardised per variable with the mean and standard deviation of the
 * The continuous ERA5 data is cropped to the Irish domain bounding box: `50.12°N to 53.52°N` and `-11.29°W to -5.69°W`.
 * **Resolution:** The spatial grids are interpolated to a fixed `32x32` grid; FogNet resamples Group 5 to `384x384`.
 * **Shape:** Each group is saved as `(Time, H, W, Variables)`; the model receives `(Batch, 1, Variables, H, W)` per group.
-* Preprocessing scripts bundle these channels into `.npz` files for rapid dataloader ingestion.
+* Each group is written as an uncompressed `.npy` cube per year, which the data loader memory-maps.
 
 ---
 

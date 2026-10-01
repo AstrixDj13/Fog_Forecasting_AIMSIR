@@ -70,15 +70,15 @@ Individual steps:
 
     data/24HOURS/
     ├── INPUT
-    │   ├── ERA5_CUBE_2019_PhG1_24.npz
-    │   ├── ERA5_CUBE_2019_PhG2_24.npz
-    │   ├── ERA5_CUBE_2019_PhG3_24.npz
-    │   ├── ERA5_CUBE_2019_PhG4_24.npz
-    │   └── ERA5_CUBE_2019_PhG5_24.npz
+    │   ├── ERA5_CUBE_2019_PhG1_24.npy
+    │   ├── ERA5_CUBE_2019_PhG2_24.npy
+    │   ├── ERA5_CUBE_2019_PhG3_24.npy
+    │   ├── ERA5_CUBE_2019_PhG4_24.npy
+    │   └── ERA5_CUBE_2019_PhG5_24.npy
     └── TARGET
         └── target2019_24.csv
 
-If an uncompressed `.npy` sits next to an `.npz`, training memory-maps the `.npy` instead, so delete those too when regenerating cubes.
+Cubes are written as uncompressed `.npy` files, which training, evaluation and XAI memory-map directly (about 0.6 GB per year at 32×32).
 
 ## Optimal threshold
 
