@@ -21,6 +21,7 @@ import argparse
 import numpy as np
 import pandas as pd
 import io
+import time
 sys.path.insert(0, os.path.expanduser("~/persistent_packages"))
 import xarray as xr
 import s3fs
@@ -339,6 +340,46 @@ def _reports_fog_or_mist(wxcodes):
                for tok in wxcodes.split())
 
 
+METAR_CACHE_DIR = "./data/METAR/"
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def _download_metar(params, cache_name, attempts=6, first_wait_s=30):
+    """
+    Return the Iowa State Mesonet CSV for `params`, retrying temporary failures
+    (HTTP 429/5xx, timeouts, connection errors) with exponential backoff
+    (30 s, 60 s, 120 s, ...). Successful downloads are cached in METAR_CACHE_DIR,
+    so reruns do not query the service again.
+    """
+    import requests
+    cache_path = os.path.join(METAR_CACHE_DIR, cache_name)
+    if os.path.exists(cache_path):
+        print(f"  [Mode C] Using cached METAR data {cache_path}")
+        with open(cache_path, encoding="utf-8") as fh:
+            return fh.read()
+
+    url = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = requests.get(url, params=params, timeout=300)
+            if resp.status_code == 200:
+                os.makedirs(METAR_CACHE_DIR, exist_ok=True)
+                with open(cache_path + ".tmp", "w", encoding="utf-8") as fh:
+                    fh.write(resp.text)
+                os.replace(cache_path + ".tmp", cache_path)
+                return resp.text
+            if resp.status_code not in RETRY_STATUS:
+                raise RuntimeError(f"[Mode C] METAR API returned {resp.status_code}")
+            problem = f"HTTP {resp.status_code}"
+        except (requests.ConnectionError, requests.Timeout) as err:
+            problem = type(err).__name__
+        if attempt == attempts:
+            raise RuntimeError(f"[Mode C] METAR download failed after {attempts} attempts ({problem})")
+        wait = first_wait_s * 2 ** (attempt - 1)
+        print(f"  [Mode C] {problem}; retrying in {wait} s (attempt {attempt + 1}/{attempts})...")
+        time.sleep(wait)
+
+
 def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
     """
     Fog labels from METAR reports (Iowa State Mesonet API) at each time in ds_slice.
@@ -353,7 +394,6 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
     is no report with a valid visibility. Missing times are dropped by the caller,
     as in the paper (Section 3.3).
     """
-    import requests
     stations = [s.strip().upper() for s in station_ids_str.split(',')]
     print(f"  [Mode C] Fetching METAR data for stations: {stations}")
 
@@ -361,7 +401,6 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
     start_dt = min(times) - timedelta(hours=1)
     end_dt   = max(times) + timedelta(days=1)
 
-    url = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
     params = {
         'station':  stations, 'data': ['vsby', 'sknt', 'wxcodes'],
         'year1': start_dt.year, 'month1': start_dt.month, 'day1': start_dt.day,
@@ -371,13 +410,12 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
     }
 
     print("  [Mode C] Downloading from Iowa State Mesonet API...")
-    resp = requests.get(url, params=params, timeout=300)
-    if resp.status_code != 200:
-        raise RuntimeError(f"[Mode C] METAR API returned {resp.status_code}")
+    cache_name = f"{'_'.join(stations)}_{start_dt:%Y%m%d}_{end_dt:%Y%m%d}.csv"
+    text = _download_metar(params, cache_name)
 
-    obs = pd.read_csv(io.StringIO(resp.text), comment='#', na_values=['M'])
+    obs = pd.read_csv(io.StringIO(text), comment='#', na_values=['M'])
     if obs.empty or 'vsby' not in obs.columns:
-        raise RuntimeError("[Mode C] No METAR observations parsed. Response sample:\n" + resp.text[:500])
+        raise RuntimeError("[Mode C] No METAR observations parsed. Response sample:\n" + text[:500])
     obs['valid'] = pd.to_datetime(obs['valid'])
     obs['vis_m'] = pd.to_numeric(obs['vsby'], errors='coerce') * 1609.34     # statute miles -> m
     obs['sknt'] = pd.to_numeric(obs['sknt'], errors='coerce')
