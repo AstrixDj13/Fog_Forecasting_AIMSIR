@@ -53,18 +53,28 @@ Labels follow the FogNet convention: 0 = fog, 1 = non-fog.
 
 ## Quickstart
 
-The whole pipeline (data preparation, then training and evaluation) runs from:
+The whole pipeline runs from:
 
     bash run_base_case.sh
 
-Years, target mode, ASOS stations, batch size and epochs are set at the top of the script. Data preparation is skipped when cubes for every year already exist; delete `./data/` to regenerate.
+1. **Data preparation** — skipped when cubes and targets for every year already exist; delete `./data/24HOURS/` to regenerate.
+2. **Training** — one run per seed in `SEEDS` (default `1 2 3 4 5`), each in `seed_<N>/` with its model, normalisation statistics, skill reports, confusion matrices and saliency map.
+3. **Summary and reference forecasts** — `summarize_runs.py` writes mean ± std over the seeds to `seed_summary.csv`; `reference_baselines.py` scores climatology, persistence and a logistic regression on the same samples (`reference_baselines.csv`).
+
+Everything a pipeline run produces is saved in its own folder, `base_case_output/Run_<YYYYMMDD_HHMMSS>/`, together with `pipeline.log` (the full console output), `run_config.txt` (settings, git commit, start and finish times) and `uncommitted.diff` (any code changes not yet committed).
+
+Years, target mode, station, lead time, input history, batch size, epochs and seeds are set at the top of the script. All skill scores use the HSS-optimal threshold chosen on the training years, applied unchanged to validation and test (paper Section 3.1).
 
 Individual steps:
 
-    python prepare_base_case_data.py --start_year 2018 --end_year 2023 --target_mode A
+    python prepare_base_case_data.py --start_year 2018 --end_year 2023 --target_mode C
     python src/train.py --help
-    python evaluate_only.py
-    python generate_xai_plots.py
+    python evaluate_only.py --run_dir base_case_output/Run_<timestamp>/seed_1
+    python generate_xai_plots.py --run_dir base_case_output/Run_<timestamp>/seed_1
+    python summarize_runs.py --runs base_case_output/Run_<timestamp>/seed_*
+
+Without `--run_dir` / `--runs`, these scripts use the newest `Run_*` folder.
+    python reference_baselines.py
 
 ## Output data layout
 

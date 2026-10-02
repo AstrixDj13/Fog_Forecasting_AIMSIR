@@ -6,6 +6,8 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 import sys
+import argparse
+import glob
 sys.path.append('./src')
 from FogNet import FogNet
 from fognet_data import FogNetDataset, cube_files, load_norm_stats
@@ -55,7 +57,10 @@ all_years   = val_years + train_years + test_years
 
 cubeDir   = f"./data/{horizon}HOURS/INPUT/"
 targetDir = f"./data/{horizon}HOURS/TARGET/"
-subdir    = './base_case_output/'
+parser = argparse.ArgumentParser(description="Re-evaluate a trained FogNet run.")
+parser.add_argument("--run_dir", default=os.path.join((sorted(glob.glob("./base_case_output/Run_*")) or ["./base_case_output"])[-1], "seed_1"),
+                    help="Folder with best_model.pth and norm_stats.npz [default: seed_1 of the newest Run_* folder]")
+subdir = os.path.join(parser.parse_args().run_dir, "")
 
 
 target_class = utils.targets(

@@ -8,6 +8,8 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import sys
+import argparse
+import glob
 sys.path.append('./src')
 from FogNet import FogNet
 from fognet_data import FogNetDataset, cube_files, load_norm_stats
@@ -39,6 +41,10 @@ def safe_saliency_2d(saliency):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Saliency map for a trained FogNet run.")
+    parser.add_argument("--run_dir", default=os.path.join((sorted(glob.glob("./base_case_output/Run_*")) or ["./base_case_output"])[-1], "seed_1"),
+                        help="Folder with best_model.pth and norm_stats.npz [default: seed_1 of the newest Run_* folder]")
+    run_dir = parser.parse_args().run_dir
     device = get_device()
 
     # 1. Load targets, find fog events, and rank by model confidence later
@@ -52,7 +58,7 @@ def main():
     print(f"Found {len(fog_indices)} fog events in test set.")
 
     # 2. Inputs for 2022, standardised with the statistics saved at training
-    norm_stats = load_norm_stats('./base_case_output/norm_stats.npz')
+    norm_stats = load_norm_stats(os.path.join(run_dir, 'norm_stats.npz'))
     dataset = FogNetDataset(cube_files('./data/24HOURS/INPUT/', [2022], 24), targets, norm_stats, max_cache_files=1)
 
     def load_inputs(idx):
@@ -60,7 +66,7 @@ def main():
 
     # 3. Model + weights
     model = FogNet(*dataset.shapes, filters=48, dropout=0.4, num_classes=2).to(device)
-    model.load_state_dict(torch.load('./base_case_output/best_model.pth', map_location=device))
+    model.load_state_dict(torch.load(os.path.join(run_dir, 'best_model.pth'), map_location=device))
     model.eval()
 
     # 4. Scan fog events, pick one where the model is NOT saturated (prob closer to 0.5)
@@ -105,7 +111,7 @@ def main():
     plt.axis('off')
     plt.tight_layout()
 
-    save_path = './base_case_output/XAI_Saliency_Map_Standalone.png'
+    save_path = os.path.join(run_dir, 'XAI_Saliency_Map_Standalone.png')
     plt.savefig(save_path, dpi=150)
     plt.close()
     print(f"Done! XAI plot saved to {save_path}")

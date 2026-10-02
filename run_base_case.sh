@@ -25,12 +25,44 @@ MONTHS="all"
 HISTORY_HOURS="6,12"
 BATCH_SIZE=32
 EPOCHS=50
+# One training run per seed; results are reported as mean +/- std over the seeds.
+# Each run takes roughly 30-40 min.
+SEEDS="1 2 3 4 5"
 
 export PYTHONPATH="$HOME/persistent_packages:$PYTHONPATH"
 export LD_LIBRARY_PATH=/lib64:/usr/lib64:$LD_LIBRARY_PATH
 
+# --- Run folder: everything this pipeline run produces goes here ---
+RUN_ID="Run_$(date +%Y%m%d_%H%M%S)"
+RUN_DIR="./base_case_output/${RUN_ID}"
+mkdir -p "$RUN_DIR"
+# Copy all console output of this run into the run folder
+exec > >(tee -a "$RUN_DIR/pipeline.log") 2>&1
+
+# Record the settings and the exact code version, for reproducibility
+{
+    echo "run_id:          $RUN_ID"
+    echo "started:         $(date '+%Y-%m-%d %H:%M:%S %Z')"
+    echo "git_commit:      $(git rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "uncommitted:     $(git status --porcelain --untracked-files=no 2>/dev/null | wc -l) tracked file(s) changed (see uncommitted.diff)"
+    echo "years:           $START_YEAR-$END_YEAR"
+    echo "train_years:     $TRAIN_YEARS"
+    echo "val_years:       $VAL_YEARS"
+    echo "test_years:      $TEST_YEARS"
+    echo "target_mode:     $TARGET_MODE"
+    echo "stations:        $ASOS_STATIONS"
+    echo "lead_hours:      $LEAD_HOURS"
+    echo "history_hours:   $HISTORY_HOURS"
+    echo "months:          $MONTHS"
+    echo "batch_size:      $BATCH_SIZE"
+    echo "epochs:          $EPOCHS"
+    echo "seeds:           $SEEDS"
+} > "$RUN_DIR/run_config.txt"
+git diff > "$RUN_DIR/uncommitted.diff" 2>/dev/null || true
+
 echo "=========================================================="
 echo "    FogNet OpenShift Base Case Pipeline ($START_YEAR - $END_YEAR)"
+echo "    Run folder: $RUN_DIR"
 echo "=========================================================="
 
 # 1. Prepare data directly from remote S3 Zarr store (skip if ALL years already done)
@@ -84,18 +116,36 @@ else
     echo "[GPU] WARNING: No GPU found. Training will use CPU."
 fi
 
-python src/train.py \
-    --name "BaseCase_S3" \
-    --directory "./data/" \
-    --output_directory "./base_case_output" \
-    --time_horizon $LEAD_HOURS \
+for SEED in $SEEDS; do
+    echo "[STEP 2] Training run with seed $SEED -> $RUN_DIR/seed_${SEED}"
+    python src/train.py \
+        --name "BaseCase_S3" \
+        --directory "./data/" \
+        --output_directory "$RUN_DIR/seed_${SEED}" \
+        --time_horizon $LEAD_HOURS \
+        --train_years "$TRAIN_YEARS" \
+        --val_years "$VAL_YEARS" \
+        --test_years "$TEST_YEARS" \
+        --batch_size $BATCH_SIZE \
+        --epochs $EPOCHS \
+        --seed $SEED \
+        --force
+done
+
+# 3. Summary over seeds and reference forecasts (climatology, persistence, logistic regression)
+echo "[STEP 3] Summarising runs and computing reference forecasts..."
+SEED_DIRS=""
+for SEED in $SEEDS; do SEED_DIRS="$SEED_DIRS $RUN_DIR/seed_${SEED}"; done
+python summarize_runs.py --runs $SEED_DIRS --out "$RUN_DIR/seed_summary.csv"
+python reference_baselines.py \
+    --data_dir "./data" \
+    --lead_hours $LEAD_HOURS \
     --train_years "$TRAIN_YEARS" \
     --val_years "$VAL_YEARS" \
     --test_years "$TEST_YEARS" \
-    --batch_size $BATCH_SIZE \
-    --epochs $EPOCHS \
-    --force
+    --out "$RUN_DIR/reference_baselines.csv"
 
+echo "finished:        $(date '+%Y-%m-%d %H:%M:%S %Z')" >> "$RUN_DIR/run_config.txt"
 echo "=========================================================="
-echo "    Pipeline Completed. Outputs in ./base_case_output     "
+echo "    Pipeline Completed. Outputs in $RUN_DIR"
 echo "=========================================================="

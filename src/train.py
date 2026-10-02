@@ -8,6 +8,8 @@ Purpose: trains 3D CNN FogNet model from scratch (PyTorch version)
 #################
 import os
 import os.path
+# Needed for deterministic cuBLAS; must be set before CUDA initialises
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import gc
 import resource
 import random
@@ -139,6 +141,9 @@ parser.add_option(      "--patience",
 parser.add_option(      "--class_weights",
     help="Weight the loss by inverse class frequency (not part of the FogNet paper) [default = %default].",
     default=False, action="store_true")
+parser.add_option(      "--seed",
+    help="Random seed for weight initialisation, data order and dropout [default = %default].",
+    default=1, type="int")
 parser.add_option(      "--num_gpus",
     help="Number of GPUs to use [default = %default].",
     default=4, type="int")
@@ -214,6 +219,17 @@ filters = options.filters
 dropout = options.dropout
 nGPU = options.num_gpus
 patience = options.patience
+seed = options.seed
+
+# Seed every random source. With deterministic cuDNN kernels a run with the same
+# seed repeats almost exactly; different seeds measure run-to-run variability.
+random.seed(seed)
+np.random.seed(seed)
+torch.manual_seed(seed)
+torch.cuda.manual_seed_all(seed)
+torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.benchmark = False
+torch.use_deterministic_algorithms(True, warn_only=True)
 
 print("Hyperparameters:")
 print("    batch size: {}".format(batchSize))
@@ -223,6 +239,7 @@ print("    number of filters: {}".format(filters))
 print("    dropout rate: {}".format(dropout))
 print("    early stopping patience: {}".format(patience))
 print("    class-weighted loss: {}".format(options.class_weights))
+print("    random seed: {}".format(seed))
 
 ###########################
 # Check available devices #
