@@ -28,16 +28,6 @@ def fmt(v):
     return f'{v:.4f}' if v == v else 'NaN'
 
 
-def write_metrics_report(ytrue, ypred, metric, filename):
-    opt_thresh, acc_list, result_list = cnn_evaluate.skilled_metrics(ytrue, ypred, metric)
-    with open(filename, 'w') as f:
-        f.write(f'Optimal Threshold: {opt_thresh:.4f}\n')
-        labels = ['Hit', 'Miss', 'FA', 'CR', 'POD', 'F', 'FAR', 'CSI', 'PSS', 'HSS', 'ORSS', 'CSS', 'SEDI']
-        for label, val in zip(labels, acc_list):
-            f.write(f'{label}: {val:.4f}\n' if not (val != val) else f'{label}: NaN\n')
-    return opt_thresh, acc_list, result_list
-
-
 def get_device():
     if torch.cuda.is_available():
         dev = torch.device('cuda')
@@ -100,11 +90,17 @@ y_train = predict(model, train_loader, device)
 y_val   = predict(model, val_loader, device)
 y_test  = predict(model, test_loader, device)
 
-_, tr_acc, _   = write_metrics_report(Training_targets,   y_train, 'HSS', subdir + 'BaseCase_S3_training_report.txt')
-_, val_acc, _  = write_metrics_report(Validation_targets, y_val,   'HSS', subdir + 'BaseCase_S3_validation_report.txt')
-_, test_acc, _ = write_metrics_report(Testing_targets,    y_test,  'HSS', subdir + 'BaseCase_S3_testing_report.txt')
+# Threshold chosen on training data, applied to val/test (paper Section 3.1)
+threshold, (tr_acc, val_acc, test_acc) = cnn_evaluate.evaluate_with_training_threshold(
+    (Training_targets, y_train), (Validation_targets, y_val), (Testing_targets, y_test))
 
-print(f"Train  -> HSS: {fmt(tr_acc[9])}, POD: {fmt(tr_acc[4])}, FAR: {fmt(tr_acc[6])}")
-print(f"Valid  -> HSS: {fmt(val_acc[9])}, POD: {fmt(val_acc[4])}, FAR: {fmt(val_acc[6])}")
-print(f"Test   -> HSS: {fmt(test_acc[9])}, POD: {fmt(test_acc[4])}, FAR: {fmt(test_acc[6])}")
+splits = [('training', Training_targets, y_train, tr_acc),
+          ('validation', Validation_targets, y_val, val_acc),
+          ('testing', Testing_targets, y_test, test_acc)]
+print(f"Threshold {threshold:.3f} (chosen on training data)")
+for split, ytrue, yprob, scores in splits:
+    cnn_evaluate.write_metrics_report(f"{subdir}BaseCase_S3_{split}_report.txt", threshold, scores, split)
+    cnn_evaluate.plot_confusion_matrix(ytrue, yprob, f"{subdir}{split.capitalize()}_Confusion_Matrix.png",
+                                       title=f"{split.capitalize()} Confusion Matrix", threshold=threshold)
+    print(f"{split.capitalize():<11}-> HSS: {fmt(scores[9])}, PSS: {fmt(scores[8])}, POD: {fmt(scores[4])}, FAR: {fmt(scores[6])}")
 print(f"Reports saved to: {subdir}")

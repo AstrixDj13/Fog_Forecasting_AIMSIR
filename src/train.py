@@ -434,11 +434,6 @@ y_testing_cat_prob = predict(model, test_loader, device)
 VIS_Prob_TEST = pandas.DataFrame(y_testing_cat_prob, columns = column_names)
 VIS_Prob_TEST.to_csv(subdir_name + 'VIS_Prob_TEST.csv')
 
-# --- Plot Confusion Matrices ---
-cnn_evaluate.plot_confusion_matrix(Training_targets, y_training_cat_prob, subdir_name + 'Train_Confusion_Matrix.png', title="Train Confusion Matrix")
-cnn_evaluate.plot_confusion_matrix(Validation_targets, y_validation_cat_prob, subdir_name + 'Val_Confusion_Matrix.png', title="Validation Confusion Matrix")
-cnn_evaluate.plot_confusion_matrix(Testing_targets, y_testing_cat_prob, subdir_name + 'Test_Confusion_Matrix.png', title="Test Confusion Matrix")
-
 # --- Generate XAI Saliency Map ---
 def generate_saliency_map(mdl, d_loader, dev, save_name):
     import matplotlib.pyplot as plt
@@ -456,12 +451,9 @@ def generate_saliency_map(mdl, d_loader, dev, save_name):
         score.backward()
         
         # Saliency of the first input group (usually G1, the largest feature set)
-        saliency = inputs_grad[0].grad.data.abs().squeeze().cpu().numpy()
-        # Average across channels and depth to get 2D spatial focus map
-        if saliency.ndim > 2:
-            saliency_2d = np.mean(saliency, axis=(0, 1))
-        else:
-            saliency_2d = saliency
+        saliency = inputs_grad[0].grad.data.abs().cpu().numpy()   # (1, 1, D, H, W)
+        # Average over all variables to get a 2D (H, W) spatial focus map
+        saliency_2d = saliency.reshape(-1, *saliency.shape[-2:]).mean(axis=0)
             
         plt.figure(figsize=(6,6))
         plt.imshow(saliency_2d, cmap='hot', interpolation='nearest')
@@ -476,28 +468,24 @@ def generate_saliency_map(mdl, d_loader, dev, save_name):
 print("Generating XAI Saliency Map...")
 generate_saliency_map(model, test_loader, device, subdir_name + 'XAI_Saliency_Map.png')
 
-Tr_name   = subdir_name + model_name + '_training_report.txt'
-val_name  = subdir_name + model_name + '_validation_report.txt'
-test_name = subdir_name + model_name + '_testing_report.txt'
+# --- Skill scores: threshold chosen on training data, applied to val/test (paper Section 3.1) ---
+threshold, (tr_acc, val_acc, test_acc) = cnn_evaluate.evaluate_with_training_threshold(
+    (Training_targets, y_training_cat_prob),
+    (Validation_targets, y_validation_cat_prob),
+    (Testing_targets, y_testing_cat_prob))
 
-def write_metrics_report(ytrue, ypred, metric, filename):
-    opt_thresh, acc_list, result_list = cnn_evaluate.skilled_metrics(ytrue, ypred, metric)
-    with open(filename, 'w') as f:
-        f.write(f'Optimal Threshold: {opt_thresh:.4f}\n')
-        labels = ['Hit','Miss','FA','CR','POD','F','FAR','CSI','PSS','HSS','ORSS','CSS','SEDI']
-        for label, val in zip(labels, acc_list):
-            f.write(f'{label}: {val:.4f}\n' if not (val != val) else f'{label}: NaN\n')
-    return opt_thresh, acc_list, result_list
+splits = [('training', Training_targets, y_training_cat_prob, tr_acc),
+          ('validation', Validation_targets, y_validation_cat_prob, val_acc),
+          ('testing', Testing_targets, y_testing_cat_prob, test_acc)]
+for split, ytrue, yprob, scores in splits:
+    cnn_evaluate.write_metrics_report(f"{subdir_name}{model_name}_{split}_report.txt", threshold, scores, split)
+    cnn_evaluate.plot_confusion_matrix(ytrue, yprob, f"{subdir_name}{split.capitalize()}_Confusion_Matrix.png",
+                                       title=f"{split.capitalize()} Confusion Matrix", threshold=threshold)
 
 def fmt(v):
     return f'{v:.4f}' if v == v else 'NaN'
 
-training_threshold, tr_acc, _   = write_metrics_report(Training_targets, y_training_cat_prob, 'HSS', Tr_name)
-_, val_acc, _                    = write_metrics_report(Validation_targets, y_validation_cat_prob, 'HSS', val_name)
-_, test_acc, _                   = write_metrics_report(Testing_targets, y_testing_cat_prob, 'HSS', test_name)
-
-print(f"\n=== Evaluation Results ===")
-print(f"Train  -> HSS: {fmt(tr_acc[9])}, POD: {fmt(tr_acc[4])}, FAR: {fmt(tr_acc[6])}")
-print(f"Valid  -> HSS: {fmt(val_acc[9])}, POD: {fmt(val_acc[4])}, FAR: {fmt(val_acc[6])}")
-print(f"Test   -> HSS: {fmt(test_acc[9])}, POD: {fmt(test_acc[4])}, FAR: {fmt(test_acc[6])}")
+print(f"\n=== Evaluation Results (threshold {threshold:.3f}, chosen on training data) ===")
+for split, _, _, scores in splits:
+    print(f"{split.capitalize():<11}-> HSS: {fmt(scores[9])}, PSS: {fmt(scores[8])}, POD: {fmt(scores[4])}, FAR: {fmt(scores[6])}")
 print(f"Reports saved to: {subdir_name}")

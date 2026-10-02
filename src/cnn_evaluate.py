@@ -185,13 +185,13 @@ def test_eval(ytrue, ypred, threshold = None):
     CSS  = ((Hit*CR)-(FA*MISS))/((Hit+FA)*(MISS+CR)+1e-6)
     
 
-    if POD == 1.0:
-        POD = 0.999  
-        
-    if F <= 0:
-        F = 0.009 
-        
-    SEDI = (log(F) - log(POD) - log(1-F) + log(1-POD))/(log(F) + log(POD) + log(1-F) + log(1-POD))
+    # SEDI is undefined at POD or F of exactly 0 or 1; clip as skilled_metrics does
+    POD_s = min(max(POD, 0.001), 0.999)
+    F_s   = min(max(F, 0.001), 0.999)
+    try:
+        SEDI = (log(F_s) - log(POD_s) - log(1-F_s) + log(1-POD_s))/(log(F_s) + log(POD_s) + log(1-F_s) + log(1-POD_s))
+    except ZeroDivisionError:
+        SEDI = float('nan')
     
     
     output = [Hit, MISS, FA, CR, POD, F, FAR, CSI, PSS, HSS, ORSS, CSS, SEDI]
@@ -201,6 +201,28 @@ def test_eval(ytrue, ypred, threshold = None):
 
 
 
+
+
+REPORT_LABELS = ['Hit', 'Miss', 'FA', 'CR', 'POD', 'F', 'FAR', 'CSI', 'PSS', 'HSS', 'ORSS', 'CSS', 'SEDI']
+
+
+def evaluate_with_training_threshold(train, val, test, metric='HSS'):
+    """
+    Kamangir et al. (2021), Section 3.1: the probability threshold that maximises
+    `metric` is chosen on the training (calibration) data and applied unchanged to
+    validation and test. Each argument is (ytrue, ypred).
+    Returns (threshold, [train_scores, val_scores, test_scores]) in REPORT_LABELS order.
+    """
+    threshold, train_scores, _ = skilled_metrics(train[0], train[1], metric)
+    return threshold, [list(train_scores), test_eval(val[0], val[1], threshold), test_eval(test[0], test[1], threshold)]
+
+
+def write_metrics_report(filename, threshold, scores, split_name):
+    with open(filename, 'w') as f:
+        f.write(f'Threshold: {threshold:.4f} (HSS-optimal on the training data)\n')
+        f.write(f'Split: {split_name}\n')
+        for label, val in zip(REPORT_LABELS, scores):
+            f.write(f'{label}: {val:.4f}\n' if val == val else f'{label}: NaN\n')
 
 
 def plot_loss_function(history, save_name):
@@ -308,18 +330,18 @@ def ROC_Curve_Plot(optimal_threshold, accuray_list, results):
     plt.title(title_string, fontsize=20)
     
 
-def plot_confusion_matrix(ytrue, ypred, save_name, title="Confusion Matrix"):
+def plot_confusion_matrix(ytrue, ypred, save_name, title="Confusion Matrix", threshold=0.5):
     """
     Plots a confusion matrix heatmap using seaborn.
     ytrue: array of true labels (0=Fog, 1=Non-Fog)
-    ypred: array of predicted probabilities, where ypred[:,1] > threshold implies class 1
+    ypred: predicted probabilities (N, 2); ypred[:, 1] > threshold implies class 1 (Non-Fog),
+           as in Optimal_Thr / test_eval. Pass the HSS-optimal training threshold.
     """
     import seaborn as sns
     from sklearn.metrics import confusion_matrix
     
-    # Use default 0.5 threshold if it's probability, but we can also just take argmax
     if ypred.ndim == 2:
-        y_pred_class = np.argmax(ypred, axis=1)
+        y_pred_class = (ypred[:, 1] > threshold).astype(int)
     else:
         y_pred_class = ypred
         
