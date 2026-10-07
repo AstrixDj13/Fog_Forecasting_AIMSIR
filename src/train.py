@@ -13,6 +13,7 @@ os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import gc
 import resource
 import random
+import json
 import pandas
 from optparse import OptionParser
 import torch
@@ -364,10 +365,12 @@ weights = weights.to(device)
 criterion = nn.CrossEntropyLoss(weight=weights)
 
 best_val_loss = float('inf')
+best_epoch = 0
 patience_counter = 0
 
 train_losses, val_losses = [], []
 train_accs, val_accs = [], []
+learning_rates = []
 
 for epoch in range(epochs):
     model.train()
@@ -415,6 +418,7 @@ for epoch in range(epochs):
     train_accs.append(epoch_acc)
     val_losses.append(val_epoch_loss)
     val_accs.append(val_epoch_acc)
+    learning_rates.append(optimizer.param_groups[0]['lr'])
     
     print(f"Epoch {epoch+1}/{epochs} - loss: {epoch_loss:.4f} - accuracy: {epoch_acc:.4f} - val_loss: {val_epoch_loss:.4f} - val_accuracy: {val_epoch_acc:.4f}")
     
@@ -423,6 +427,7 @@ for epoch in range(epochs):
     
     if val_epoch_loss < best_val_loss:
         best_val_loss = val_epoch_loss
+        best_epoch = epoch + 1
         patience_counter = 0
         torch.save(model.state_dict(), os.path.join(subdir_name, 'best_model.pth'))
     else:
@@ -430,6 +435,12 @@ for epoch in range(epochs):
         if patience_counter >= patience:
             print("Early stopping triggered")
             break
+
+pandas.DataFrame({
+    'epoch': range(1, len(train_losses) + 1), 'loss': train_losses, 'val_loss': val_losses,
+    'accuracy': train_accs, 'val_accuracy': val_accs, 'learning_rate': learning_rates,
+}).to_csv(os.path.join(subdir_name, 'training_history.csv'), index=False)
+print(f"Best validation loss {best_val_loss:.4f} at epoch {best_epoch} of {len(train_losses)}")
 
 # Load best model for evaluation
 model.load_state_dict(torch.load(os.path.join(subdir_name, 'best_model.pth')))
@@ -506,3 +517,14 @@ print(f"\n=== Evaluation Results (threshold {threshold:.3f}, chosen on training 
 for split, _, _, scores in splits:
     print(f"{split.capitalize():<11}-> HSS: {fmt(scores[9])}, PSS: {fmt(scores[8])}, POD: {fmt(scores[4])}, FAR: {fmt(scores[6])}")
 print(f"Reports saved to: {subdir_name}")
+
+# Machine-readable summary of this run (used by grid_summary.py)
+with open(os.path.join(subdir_name, 'run_summary.json'), 'w') as fh:
+    json.dump({
+        'seed': seed, 'learning_rate': learningRate, 'weight_penalty': wd, 'dropout': dropout,
+        'filters': filters, 'batch_size': batchSize, 'patience': patience,
+        'best_val_loss': best_val_loss, 'best_epoch': best_epoch, 'epochs_run': len(train_losses),
+        'threshold': threshold,
+        'scores': {split: dict(zip(cnn_evaluate.REPORT_LABELS, [float(v) for v in scores]))
+                   for split, _, _, scores in splits},
+    }, fh, indent=2)

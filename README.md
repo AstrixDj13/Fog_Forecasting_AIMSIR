@@ -65,6 +65,12 @@ Everything a pipeline run produces is saved in its own folder, `base_case_output
 
 Years, target mode, station, lead time, input history, batch size, epochs and seeds are set at the top of the script. All skill scores use the HSS-optimal threshold chosen on the training years, applied unchanged to validation and test (paper Section 3.1).
 
+**Hyperparameter search** (paper Section 2.4.6), after the data has been prepared once:
+
+    bash grid_search.sh
+
+Stage 1 trains one run per L2 / dropout setting within the paper's Table 2 ranges and ranks them by best validation loss (`grid_summary.csv`); stage 2 trains the best setting with every seed; stage 3 adds the seed summary and reference forecasts. Everything goes to `base_case_output/Grid_<YYYYMMDD_HHMMSS>/`. Each training run also writes `training_history.csv` and `run_summary.json`.
+
 Individual steps:
 
     python prepare_base_case_data.py --start_year 2018 --end_year 2023 --target_mode C
