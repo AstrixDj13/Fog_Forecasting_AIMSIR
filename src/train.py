@@ -27,7 +27,7 @@ import utils
 import cnn_evaluate
 import sys
 from FogNet import FogNet
-from fognet_data import (FogNetDataset, cube_files, compute_norm_stats,
+from fognet_data import (FogNetDataset, load_split, sample_keys, compute_norm_stats,
                          save_norm_stats)
 
 def log_mem(tag):
@@ -111,6 +111,9 @@ parser.add_option(      "--val_years",
 parser.add_option(      "--test_years",
     help="Comma-delimited list of testing years [default = %default].",
     default="2018,2019,2020")
+parser.add_option(      "--stations",
+    help="Comma-delimited station IDs; every year is used for every station [default = %default].",
+    default="EICK")
 
 # Fog definitions
 parser.add_option("-v", "--visibility_class",
@@ -159,16 +162,6 @@ print("Model name: {}".format(model_name))
 horizon = options.time_horizon
 print("Prediction horizon: {} hours".format(horizon))
 
-visibilityClasses = [1600, 3200, 6400]
-try:
-    visibilityClass = int(options.visibility_class)
-    assert (visibilityClass >= 0 and visibilityClass < len(visibilityClasses))
-except:
-    print("Invalid visibility class {}. Expected integer in range [0, {}]".format(
-        visibilityClass, len(visibilityClasses)))
-    print("Exiting...")
-    exit(1)
-print("Visibility class {} --> {}".format(visibilityClass, visibilityClasses[visibilityClass]))
 
 dataDir = options.directory
 if not os.path.isdir(dataDir):
@@ -198,19 +191,11 @@ print("Validation years: {}".format(valYears))
 testYears = options.test_years.split(",")
 print("Testing years: {}".format(testYears))
 
-allYears = valYears + trainYears + testYears
-start = 0
-stop = len(valYears)
-valYearIdxs = list(range(start, stop))
-start = stop
-stop = stop + len(trainYears)
-trainYearIdxs = list(range(start, stop))
-start = stop
-stop = stop + len(testYears)
-testYearIdxs = list(range(start, stop))
-
-cubeDir = "{}/{}HOURS/INPUT/".format(dataDir, horizon)
-targetDir = "{}/{}HOURS/TARGET/".format(dataDir, horizon)
+stations = [st.strip().upper() for st in options.stations.split(",") if st.strip()]
+print("Stations: {}".format(stations))
+trainKeys = sample_keys(trainYears, stations)
+valKeys   = sample_keys(valYears, stations)
+testKeys  = sample_keys(testYears, stations)
 
 batchSize = options.batch_size
 epochs = options.epochs
@@ -278,50 +263,44 @@ device = _get_device()
 ############################
 # Setup input data rasters #
 ############################
-targets_file_template = "target{year}_{horizon}.csv"
-targets_file_names = [targets_file_template.format(year=year, horizon=horizon) for year in allYears]
 
 subdir_name = outDir + "/"
 if not os.path.exists(subdir_name):
     os.makedirs(subdir_name)
 
-# Load targets (CSV files — small, fine to keep in memory)
-target_class = utils.targets(
-    targets_file_names, trainYearIdxs, valYearIdxs, testYearIdxs,
-    targetDir,
-    visibilityClass,
-)
-target_list = target_class.binary_target()
-Training_targets   = np.asarray(target_list[0], dtype=np.int64).ravel()
-Validation_targets = np.asarray(target_list[2], dtype=np.int64).ravel()
-Testing_targets    = np.asarray(target_list[4], dtype=np.int64).ravel()
+# Samples of each split: cube files, the cube rows used at this lead time, and labels
+train_files, train_rows, train_targets = load_split(dataDir, trainKeys, horizon)
+val_files,   val_rows,   val_targets   = load_split(dataDir, valKeys, horizon)
+test_files,  test_rows,  test_targets  = load_split(dataDir, testKeys, horizon)
+Training_targets   = train_targets['VIS_Cat'].to_numpy(dtype=np.int64)
+Validation_targets = val_targets['VIS_Cat'].to_numpy(dtype=np.int64)
+Testing_targets    = test_targets['VIS_Cat'].to_numpy(dtype=np.int64)
+for name, t in [('Training', train_targets), ('Validation', val_targets), ('Testing', test_targets)]:
+    counts = t.groupby('Station')['VIS_Cat'].agg(samples='size', fog=lambda v: int((v == 0).sum()))
+    print(f"{name} samples: {len(t)} ({int((t['VIS_Cat'] == 0).sum())} fog) | "
+          + ", ".join(f"{st} {r.samples} ({r.fog} fog)" for st, r in counts.iterrows()))
 
 ################
 # Train FogNet #
 ################
 log_mem("before dataset construction")
 
-# Per-split cube file lists (lazy dataset reads from disk, no concatenation)
-train_files = cube_files(cubeDir, [allYears[i] for i in trainYearIdxs], horizon)
-val_files   = cube_files(cubeDir, [allYears[i] for i in valYearIdxs], horizon)
-test_files  = cube_files(cubeDir, [allYears[i] for i in testYearIdxs], horizon)
-
 # Per-variable standardisation from the training years only; saved for inference.
 print("Computing input normalisation statistics from the training years...", flush=True)
-norm_stats = compute_norm_stats(train_files)
+norm_stats = compute_norm_stats(train_files, train_rows)
 save_norm_stats(os.path.join(subdir_name, 'norm_stats.npz'), norm_stats)
 log_mem("after normalisation statistics")
 
-# ChunkSampler makes the training DataLoader read one year at a time, so a
-# cache of 2 years per group is enough; val/test are read in order.
+# ChunkSampler makes the training DataLoader read one station-year at a time, so a
+# cache of 2 files per group is enough; val/test are read in order.
 N_CACHE = 2
-print(f"Dataset cache: {N_CACHE} year-files per group (out of {len(train_files[0])} training years)", flush=True)
+print(f"Dataset cache: {N_CACHE} files per group (out of {len(train_files[0])} training station-years)", flush=True)
 
-train_dataset = FogNetDataset(train_files, Training_targets, norm_stats, max_cache_files=N_CACHE, log=log_mem)
+train_dataset = FogNetDataset(train_files, train_rows, Training_targets, norm_stats, max_cache_files=N_CACHE, log=log_mem)
 log_mem("after train_dataset (lazy, no full numpy copy)")
-val_dataset = FogNetDataset(val_files, Validation_targets, norm_stats, max_cache_files=1, log=log_mem)
+val_dataset = FogNetDataset(val_files, val_rows, Validation_targets, norm_stats, max_cache_files=1, log=log_mem)
 log_mem("after val_dataset")
-test_dataset = FogNetDataset(test_files, Testing_targets, norm_stats, max_cache_files=1, log=log_mem)
+test_dataset = FogNetDataset(test_files, test_rows, Testing_targets, norm_stats, max_cache_files=1, log=log_mem)
 log_mem("after test_dataset")
 
 gc.collect()
@@ -518,6 +497,23 @@ for split, _, _, scores in splits:
     print(f"{split.capitalize():<11}-> HSS: {fmt(scores[9])}, PSS: {fmt(scores[8])}, POD: {fmt(scores[4])}, FAR: {fmt(scores[6])}")
 print(f"Reports saved to: {subdir_name}")
 
+# --- Per-station scores (same threshold) ---
+station_rows = []
+for (split, ytrue, yprob, _), table in zip(splits, [train_targets, val_targets, test_targets]):
+    for st in stations:
+        sel = (table['Station'] == st).to_numpy()
+        if sel.sum() == 0:
+            continue
+        sc = cnn_evaluate.test_eval(ytrue[sel], yprob[sel], threshold)
+        station_rows.append({'split': split, 'station': st, 'samples': int(sel.sum()),
+                             'fog': int((ytrue[sel] == 0).sum()), **dict(zip(cnn_evaluate.REPORT_LABELS, sc))})
+station_scores = pandas.DataFrame(station_rows)
+station_scores.to_csv(os.path.join(subdir_name, 'station_scores.csv'), index=False)
+print("\nPer station (HSS):")
+for split in ['validation', 'testing']:
+    sub = station_scores[station_scores.split == split]
+    print(f"  {split.capitalize():<11}" + "  ".join(f"{r.station} {r.HSS:.3f} ({r.fog} fog)" for _, r in sub.iterrows()))
+
 # Machine-readable summary of this run (used by grid_summary.py)
 with open(os.path.join(subdir_name, 'run_summary.json'), 'w') as fh:
     json.dump({
@@ -525,6 +521,10 @@ with open(os.path.join(subdir_name, 'run_summary.json'), 'w') as fh:
         'filters': filters, 'batch_size': batchSize, 'patience': patience,
         'best_val_loss': best_val_loss, 'best_epoch': best_epoch, 'epochs_run': len(train_losses),
         'threshold': threshold,
+        'stations': stations, 'lead_hours': int(horizon),
+        'train_years': trainYears, 'val_years': valYears, 'test_years': testYears, 'data_dir': dataDir,
         'scores': {split: dict(zip(cnn_evaluate.REPORT_LABELS, [float(v) for v in scores]))
                    for split, _, _, scores in splits},
+        'station_scores': {f"{r['split']}/{r['station']}": {k: float(r[k]) for k in ('HSS', 'PSS', 'POD', 'FAR')}
+                           for _, r in station_scores.iterrows()},
     }, fh, indent=2)

@@ -19,7 +19,7 @@ This work builds on the original FogNet architecture:
 
 ## Data
 
-Inputs come from the ERA5 N320 Zarr store (`aifs-ea-an-oper-0001-mars-n320-1979-2023-6h-v8.zarr`) on S3, regridded by nearest neighbour to a 32×32 grid over `50.12–53.52°N, 11.29–5.69°W`.
+Inputs come from the ERA5 N320 Zarr store (`aifs-ea-an-oper-0001-mars-n320-1979-2023-6h-v8.zarr`) on S3. Each sample is an (input time, station) pair: a 32×32 patch of 3.4° × 5.6° (about 384 km, the paper's domain size) centred on the station, filled from the nearest ERA5 cells (great-circle distance, independent of the longitude convention; the matched corners are saved in `data/ERA5_INPUT/patch_<station>.json`). Stations are set with `--stations` (default in `run_base_case.sh`: Cork EICK, Knock EIKN, Waterford EIWF); every year is used for every station.
 
 `prepare_base_case_data.py` builds the paper's five physics-based predictor groups (Table 1 and Section 2.2 of Kamangir et al., 2021) from 26 ERA5 variables (`PHYSICAL_GROUPS`):
 
@@ -43,13 +43,13 @@ Fog labels (`--target_mode`):
 
 - **A** — area-mean T2m − Td2m spread below a threshold
 - **B** — low cloud cover and T − Td spread (falls back to A if `lcc` is absent)
-- **C** — METAR reports from the Iowa State Mesonet API, Cork (EICK) by default: fog if visibility < 1000 m with an FG/BR weather code and wind < 15 kt; times with no report are dropped
+- **C** — METAR reports of each patch's station from the Iowa State Mesonet API: fog if visibility < 1000 m with an FG/BR weather code and wind < 15 kt; times with no report are dropped (airports that close at night therefore have fewer samples)
 
 All months are used by default, since fog at Cork varies little through the year (Met Éireann); `--months` can restrict the label months.
 
 Labels follow the FogNet convention: 0 = fog, 1 = non-fog.
 
-**Lead time.** Inputs at time *t* are labelled with fog at *t* + `--lead_hours` (default 24, set as `LEAD_HOURS` in `run_base_case.sh`), so the model forecasts rather than nowcasts. Each target CSV records both times: `InputDate` (input) and `Date` (label). Labels for late-December inputs come from the following January; inputs with no label within the archive are dropped.
+**Lead times.** Inputs at time *t* are labelled with fog at *t* + lead. `--lead_hours` takes a list (default in `run_base_case.sh`: `0 6 12 24`); lead 0 is fog diagnosis at the input time. Input cubes do not depend on the lead time and are stored once per station-year; each lead time has its own label files, which select cube rows (`CubeRow`) and record `InputDate`, `Date` (label time) and `Station`. Labels for late-December inputs come from the following January; inputs with no label within the archive are dropped. Modes A and B are refused at lead 0, because their labels are computed from input fields.
 
 ## Quickstart
 
@@ -57,9 +57,10 @@ The whole pipeline runs from:
 
     bash run_base_case.sh
 
-1. **Data preparation** — skipped when cubes and targets for every year already exist; delete `./data/24HOURS/` to regenerate.
-2. **Training** — one run per seed in `SEEDS` (default `1 2 3 4 5`), each in `seed_<N>/` with its model, normalisation statistics, skill reports, confusion matrices and saliency map.
-3. **Summary and reference forecasts** — `summarize_runs.py` writes mean ± std over the seeds to `seed_summary.csv`; `reference_baselines.py` scores climatology, persistence and a logistic regression on the same samples (`reference_baselines.csv`).
+1. **Data preparation** — station-years whose cubes and labels already exist are skipped; use `--overwrite` (or delete `./data/`) to rebuild.
+2. **Training** — for every lead time in `LEADS`, one run per seed in `SEEDS` (default `1 2 3`), each in `lead_<L>h/seed_<N>/` with its model, normalisation statistics, skill reports (pooled and per station, `station_scores.csv`), confusion matrices, saliency map, `training_history.csv` and `run_summary.json`.
+3. **Summary and reference forecasts per lead time** — `summarize_runs.py` writes mean ± std over the seeds (`seed_summary.csv`, per station in `seed_summary_stations.csv`); `reference_baselines.py` scores climatology, persistence (not at lead 0) and a logistic regression on the same samples, pooled and per station (`reference_baselines.csv`).
+4. **Skill against lead time** — `lead_summary.py` collects all lead times into `lead_summary.csv` and `hss_vs_lead.png`.
 
 Everything a pipeline run produces is saved in its own folder, `base_case_output/Run_<YYYYMMDD_HHMMSS>/`, together with `pipeline.log` (the full console output), `run_config.txt` (settings, git commit, start and finish times) and `uncommitted.diff` (any code changes not yet committed).
 
@@ -73,28 +74,28 @@ Stage 1 trains one run per L2 / dropout setting within the paper's Table 2 range
 
 Individual steps:
 
-    python prepare_base_case_data.py --start_year 2018 --end_year 2023 --target_mode C
+    python prepare_base_case_data.py --start_year 2011 --end_year 2022 --target_mode C --stations EICK,EIKN,EIWF --lead_hours 0,6,12,24
     python src/train.py --help
     python evaluate_only.py --run_dir base_case_output/Run_<timestamp>/seed_1
     python generate_xai_plots.py --run_dir base_case_output/Run_<timestamp>/seed_1
-    python summarize_runs.py --runs base_case_output/Run_<timestamp>/seed_*
+    python summarize_runs.py --runs base_case_output/Run_<timestamp>/lead_24h/seed_*
+    python reference_baselines.py --lead_hours 24 --stations EICK,EIKN,EIWF
+    python lead_summary.py --sweep_dir base_case_output/Run_<timestamp>
 
-Without `--run_dir` / `--runs`, these scripts use the newest `Run_*` folder.
-    python reference_baselines.py
+`evaluate_only.py` and `generate_xai_plots.py` read the years, stations and lead time from the run's `run_summary.json`.
 
 ## Output data layout
 
-    data/24HOURS/
-    ├── INPUT
-    │   ├── ERA5_CUBE_2019_PhG1_24.npy
-    │   ├── ERA5_CUBE_2019_PhG2_24.npy
-    │   ├── ERA5_CUBE_2019_PhG3_24.npy
-    │   ├── ERA5_CUBE_2019_PhG4_24.npy
-    │   └── ERA5_CUBE_2019_PhG5_24.npy
-    └── TARGET
-        └── target2019_24.csv
+    data/
+    ├── ERA5_INPUT/                          shared by all lead times
+    │   ├── ERA5_CUBE_2019_EICK_PhG1.npy     (input times, 32, 32, channels)
+    │   ├── ...                              PhG1-PhG5 for every year and station
+    │   └── patch_EICK.json                  patch centre, matched corners, match distances
+    ├── 0HOURS/TARGET/target2019_EICK_0.csv  labels per lead time
+    ├── 24HOURS/TARGET/target2019_EICK_24.csv
+    └── METAR/                               cached METAR downloads
 
-Cubes are written as uncompressed `.npy` files, which training, evaluation and XAI memory-map directly (about 0.6 GB per year at 32×32).
+Cubes are uncompressed `.npy` files, which training, evaluation and XAI memory-map directly (about 0.6 GB per station-year).
 
 ## Optimal threshold
 

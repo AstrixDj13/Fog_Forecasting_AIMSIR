@@ -71,6 +71,24 @@ def main():
     stats.to_csv(args.out)
     print(f"\nSaved {args.out} and {args.out.replace('.csv', '_per_run.csv')}")
 
+    # Per-station scores (written by train.py as station_scores.csv), averaged over runs
+    frames = [pd.read_csv(os.path.join(run, "station_scores.csv")).assign(run=os.path.basename(os.path.normpath(run)))
+              for run in args.runs if os.path.exists(os.path.join(run, "station_scores.csv"))]
+    if frames:
+        st = pd.concat(frames, ignore_index=True)
+        agg = st.groupby(['split', 'station'])[['HSS', 'PSS', 'POD', 'FAR', 'fog', 'samples']].agg(['mean', 'std'])
+        print(f"\nPer station over {st['run'].nunique()} runs (HSS mean +/- std)")
+        for split in ['validation', 'testing']:
+            if split not in agg.index.get_level_values(0):
+                continue
+            cells = [f"{station} {agg.loc[(split, station), ('HSS', 'mean')]:.3f} +/- "
+                     f"{agg.loc[(split, station), ('HSS', 'std')]:.3f} ({int(agg.loc[(split, station), ('fog', 'mean')])} fog)"
+                     for station in agg.loc[split].index]
+            print(f"  {split.capitalize():<11}" + "   ".join(cells))
+        out = args.out.replace('.csv', '_stations.csv')
+        agg.to_csv(out)
+        print(f"Saved {out}")
+
 
 if __name__ == "__main__":
     main()

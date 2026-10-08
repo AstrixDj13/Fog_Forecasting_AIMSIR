@@ -1,33 +1,30 @@
 #!/bin/bash
 # run_base_case.sh
-# Main execution wrapper for FogNet Base Case Pipeline on OpenShift
+# FogNet pipeline on OpenShift: ERA5 data preparation, then the paper-faithful FogNet
+# for every lead time in LEADS (one run per seed), reference forecasts and summaries.
 set -e
 
 # --- Configuration ---
-# Data preparation will fetch from the min to max of these years
 START_YEAR=2011
 END_YEAR=2022
-
-# Explicitly define Train, Validation, and Test years for model training
 TRAIN_YEARS="2011,2012,2013,2014,2015,2016,2017,2019,2021"
 VAL_YEARS="2018,2020"
 TEST_YEARS="2022"
 
 TARGET_MODE="C"
-# Forecast lead time: inputs at time t are labelled with fog at t + LEAD_HOURS
-LEAD_HOURS=24
-# Fog label station: Cork (inside the ERA5 domain; second-foggiest Irish airport, ~98 fog days/yr)
-ASOS_STATIONS="EICK"
-# Months of the label time to keep. Cork fog varies little through the year
-# (Met Eireann), so all months are used.
+# Fog label stations: one 32x32 patch centred on each, every year used for every station
+STATIONS="EICK,EIKN,EIWF"          # Cork, Knock, Waterford
+# Lead times: inputs at t are labelled with fog at t + lead (0 = diagnosis at the input time)
+LEADS="0 6 12 24"
+# Months of the label time to keep (Cork fog varies little through the year, Met Eireann)
 MONTHS="all"
 # Input history: fields at t-12 h and t-6 h are stacked with those at t
 HISTORY_HOURS="6,12"
 BATCH_SIZE=32
 EPOCHS=50
-# One training run per seed; results are reported as mean +/- std over the seeds.
-# Each run takes roughly 30-40 min.
-SEEDS="1 2 3 4 5"
+# One training run per seed and lead time; results reported as mean +/- std over seeds.
+# With three stations each run takes roughly 1.5-2 h.
+SEEDS="1 2 3"
 
 export PYTHONPATH="$HOME/persistent_packages:$PYTHONPATH"
 export LD_LIBRARY_PATH=/lib64:/usr/lib64:$LD_LIBRARY_PATH
@@ -36,10 +33,8 @@ export LD_LIBRARY_PATH=/lib64:/usr/lib64:$LD_LIBRARY_PATH
 RUN_ID="Run_$(date +%Y%m%d_%H%M%S)"
 RUN_DIR="./base_case_output/${RUN_ID}"
 mkdir -p "$RUN_DIR"
-# Copy all console output of this run into the run folder
 exec > >(tee -a "$RUN_DIR/pipeline.log") 2>&1
 
-# Record the settings and the exact code version, for reproducibility
 {
     echo "run_id:          $RUN_ID"
     echo "started:         $(date '+%Y-%m-%d %H:%M:%S %Z')"
@@ -50,8 +45,8 @@ exec > >(tee -a "$RUN_DIR/pipeline.log") 2>&1
     echo "val_years:       $VAL_YEARS"
     echo "test_years:      $TEST_YEARS"
     echo "target_mode:     $TARGET_MODE"
-    echo "stations:        $ASOS_STATIONS"
-    echo "lead_hours:      $LEAD_HOURS"
+    echo "stations:        $STATIONS"
+    echo "leads:           $LEADS"
     echo "history_hours:   $HISTORY_HOURS"
     echo "months:          $MONTHS"
     echo "batch_size:      $BATCH_SIZE"
@@ -61,54 +56,41 @@ exec > >(tee -a "$RUN_DIR/pipeline.log") 2>&1
 git diff > "$RUN_DIR/uncommitted.diff" 2>/dev/null || true
 
 echo "=========================================================="
-echo "    FogNet OpenShift Base Case Pipeline ($START_YEAR - $END_YEAR)"
+echo "    FogNet OpenShift Pipeline ($START_YEAR - $END_YEAR)"
+echo "    Stations: $STATIONS   Leads: $LEADS h"
 echo "    Run folder: $RUN_DIR"
 echo "=========================================================="
 
-# 1. Prepare data directly from remote S3 Zarr store (skip if ALL years already done)
-echo "[STEP 1] Checking data availability for years $START_YEAR to $END_YEAR..."
+# 1. Prepare data (cubes once per station-year, labels per lead; finished station-years are skipped)
+echo "[STEP 1] Checking data availability..."
 DATA_MISSING=0
-MISSING_YEARS=""
 for YEAR in $(seq $START_YEAR $END_YEAR); do
-    PROBE="./data/${LEAD_HOURS}HOURS/INPUT/ERA5_CUBE_${YEAR}_PhG1_${LEAD_HOURS}.npy"
-    TARGET="./data/${LEAD_HOURS}HOURS/TARGET/target${YEAR}_${LEAD_HOURS}.csv"
-    if [ ! -f "$PROBE" ] || [ ! -f "$TARGET" ]; then
-        DATA_MISSING=1
-        MISSING_YEARS="$MISSING_YEARS $YEAR"
-    fi
+    for ST in ${STATIONS//,/ }; do
+        [ -f "./data/ERA5_INPUT/ERA5_CUBE_${YEAR}_${ST}_PhG1.npy" ] || DATA_MISSING=1
+        for LEAD in $LEADS; do
+            [ -f "./data/${LEAD}HOURS/TARGET/target${YEAR}_${ST}_${LEAD}.csv" ] || DATA_MISSING=1
+        done
+    done
 done
-
 if [ $DATA_MISSING -eq 0 ]; then
-    echo "[STEP 1] All data cubes and targets found for years $START_YEAR-$END_YEAR. Skipping data preparation."
-    echo "         Delete ./data/ and re-run to regenerate from scratch."
+    echo "[STEP 1] All cubes and labels found. Skipping data preparation."
 else
-    # Trim leading space and convert to comma-separated
-    MISSING_YEARS_CSV=$(echo "$MISSING_YEARS" | xargs | tr ' ' ',')
-    echo "[STEP 1] Missing data for years: $MISSING_YEARS_CSV"
-    echo "[STEP 1] Generating Cubes & Targets for missing years only (Mode $TARGET_MODE)..."
+    echo "[STEP 1] Preparing missing station-years (Mode $TARGET_MODE)..."
     python prepare_base_case_data.py \
-        --years "$MISSING_YEARS_CSV" \
+        --start_year $START_YEAR --end_year $END_YEAR \
+        --stations "$STATIONS" \
+        --lead_hours "${LEADS// /,}" \
         --target_mode $TARGET_MODE \
-        --lead_hours $LEAD_HOURS \
         --months "$MONTHS" \
-        --history_hours "$HISTORY_HOURS" \
-        --asos_stations $ASOS_STATIONS
+        --history_hours "$HISTORY_HOURS"
 fi
 
-# 2. Train and Evaluate
-echo "[STEP 2] Training 3D-CNN Model..."
-
-echo "  -> Training Years:   $TRAIN_YEARS"
-echo "  -> Validation Years: $VAL_YEARS"
-echo "  -> Testing Years:    $TEST_YEARS"
-
-# --- Auto-detect MIG GPU UUID for H100 MIG mode ---
+# 2. Train and evaluate, per lead time and seed
 echo "[GPU] Detecting available GPU/MIG instance..."
 MIG_UUID=$(nvidia-smi -L 2>/dev/null | grep -oP 'MIG-[a-f0-9-]+' | head -1)
 if [ -n "$MIG_UUID" ]; then
     export CUDA_VISIBLE_DEVICES="$MIG_UUID"
     echo "[GPU] MIG instance found: $MIG_UUID"
-    echo "[GPU] CUDA_VISIBLE_DEVICES set to: $CUDA_VISIBLE_DEVICES"
 elif nvidia-smi -L 2>/dev/null | grep -q "GPU"; then
     export CUDA_VISIBLE_DEVICES=0
     echo "[GPU] Standard GPU found. CUDA_VISIBLE_DEVICES=0"
@@ -116,34 +98,43 @@ else
     echo "[GPU] WARNING: No GPU found. Training will use CPU."
 fi
 
-for SEED in $SEEDS; do
-    echo "[STEP 2] Training run with seed $SEED -> $RUN_DIR/seed_${SEED}"
-    python src/train.py \
-        --name "BaseCase_S3" \
-        --directory "./data/" \
-        --output_directory "$RUN_DIR/seed_${SEED}" \
-        --time_horizon $LEAD_HOURS \
+for LEAD in $LEADS; do
+    LEAD_DIR="$RUN_DIR/lead_${LEAD}h"
+    SEED_DIRS=""
+    for SEED in $SEEDS; do
+        echo "[STEP 2] Lead $LEAD h, seed $SEED -> $LEAD_DIR/seed_${SEED}"
+        python src/train.py \
+            --name "BaseCase_S3" \
+            --directory "./data/" \
+            --output_directory "$LEAD_DIR/seed_${SEED}" \
+            --time_horizon $LEAD \
+            --stations "$STATIONS" \
+            --train_years "$TRAIN_YEARS" \
+            --val_years "$VAL_YEARS" \
+            --test_years "$TEST_YEARS" \
+            --batch_size $BATCH_SIZE \
+            --epochs $EPOCHS \
+            --seed $SEED \
+            --force
+        SEED_DIRS="$SEED_DIRS $LEAD_DIR/seed_${SEED}"
+    done
+
+    # 3. Summary over seeds and reference forecasts for this lead time
+    echo "[STEP 3] Lead $LEAD h: summarising seeds and computing reference forecasts..."
+    python summarize_runs.py --runs $SEED_DIRS --out "$LEAD_DIR/seed_summary.csv"
+    python reference_baselines.py \
+        --data_dir "./data" \
+        --lead_hours $LEAD \
+        --stations "$STATIONS" \
         --train_years "$TRAIN_YEARS" \
         --val_years "$VAL_YEARS" \
         --test_years "$TEST_YEARS" \
-        --batch_size $BATCH_SIZE \
-        --epochs $EPOCHS \
-        --seed $SEED \
-        --force
+        --out "$LEAD_DIR/reference_baselines.csv"
 done
 
-# 3. Summary over seeds and reference forecasts (climatology, persistence, logistic regression)
-echo "[STEP 3] Summarising runs and computing reference forecasts..."
-SEED_DIRS=""
-for SEED in $SEEDS; do SEED_DIRS="$SEED_DIRS $RUN_DIR/seed_${SEED}"; done
-python summarize_runs.py --runs $SEED_DIRS --out "$RUN_DIR/seed_summary.csv"
-python reference_baselines.py \
-    --data_dir "./data" \
-    --lead_hours $LEAD_HOURS \
-    --train_years "$TRAIN_YEARS" \
-    --val_years "$VAL_YEARS" \
-    --test_years "$TEST_YEARS" \
-    --out "$RUN_DIR/reference_baselines.csv"
+# 4. Skill against lead time
+echo "[STEP 4] Summarising all lead times..."
+python lead_summary.py --sweep_dir "$RUN_DIR"
 
 echo "finished:        $(date '+%Y-%m-%d %H:%M:%S %Z')" >> "$RUN_DIR/run_config.txt"
 echo "=========================================================="

@@ -9,10 +9,11 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import sys
 import argparse
+import json
 import glob
 sys.path.append('./src')
 from FogNet import FogNet
-from fognet_data import FogNetDataset, cube_files, load_norm_stats
+from fognet_data import FogNetDataset, load_split, load_norm_stats
 
 
 def get_device():
@@ -44,28 +45,31 @@ def main():
     parser = argparse.ArgumentParser(description="Saliency map for a trained FogNet run.")
     parser.add_argument("--run_dir", default=os.path.join((sorted(glob.glob("./base_case_output/Run_*")) or ["./base_case_output"])[-1], "seed_1"),
                         help="Folder with best_model.pth and norm_stats.npz [default: seed_1 of the newest Run_* folder]")
-    run_dir = parser.parse_args().run_dir
+    parser.add_argument("--station", default=None, help="Station of the test sample [default: first station of the run]")
+    args = parser.parse_args()
+    run_dir = args.run_dir
     device = get_device()
 
-    # 1. Load targets, find fog events, and rank by model confidence later
-    target_path = './data/24HOURS/TARGET/target2022_24.csv'
-    targets_df = pd.read_csv(target_path)
+    # 1. Test samples of the run (first test year, chosen station), standardised as in training
+    with open(os.path.join(run_dir, "run_summary.json")) as fh:
+        run = json.load(fh)
+    station = args.station or run['stations'][0]
+    key = f"{run['test_years'][0]}_{station}"
+    files, rows, targets_df = load_split(run.get('data_dir', './data/'), [key], run['lead_hours'])
     targets = targets_df['VIS_Cat'].values
     fog_indices = np.where(targets == 0)[0]
     if len(fog_indices) == 0:
-        print("No fog events found in 2022 test data.")
+        print(f"No fog events found in {key}.")
         return
-    print(f"Found {len(fog_indices)} fog events in test set.")
-
-    # 2. Inputs for 2022, standardised with the statistics saved at training
+    print(f"Found {len(fog_indices)} fog events in {key} (lead {run['lead_hours']} h).")
     norm_stats = load_norm_stats(os.path.join(run_dir, 'norm_stats.npz'))
-    dataset = FogNetDataset(cube_files('./data/24HOURS/INPUT/', [2022], 24), targets, norm_stats, max_cache_files=1)
+    dataset = FogNetDataset(files, rows, targets, norm_stats, max_cache_files=1)
 
     def load_inputs(idx):
         return [x.unsqueeze(0) for x in dataset[idx][0]]
 
     # 3. Model + weights
-    model = FogNet(*dataset.shapes, filters=48, dropout=0.4, num_classes=2).to(device)
+    model = FogNet(*dataset.shapes, filters=run['filters'], dropout=run['dropout'], num_classes=2).to(device)
     model.load_state_dict(torch.load(os.path.join(run_dir, 'best_model.pth'), map_location=device))
     model.eval()
 

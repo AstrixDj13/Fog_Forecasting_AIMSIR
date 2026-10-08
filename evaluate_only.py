@@ -7,12 +7,12 @@ import torch
 from torch.utils.data import DataLoader
 import sys
 import argparse
+import json
 import glob
 sys.path.append('./src')
 from FogNet import FogNet
-from fognet_data import FogNetDataset, cube_files, load_norm_stats
+from fognet_data import FogNetDataset, load_split, sample_keys, load_norm_stats
 import cnn_evaluate
-import utils
 
 
 def predict(model, loader, device):
@@ -47,44 +47,31 @@ def get_device():
 
 
 # ---------------------------------------------------------------------------
-# Match the exact setup used for training (years, horizon, dirs)
+# Re-create the run's samples from its run_summary.json (years, stations, lead time)
 # ---------------------------------------------------------------------------
-horizon = "24"
-train_years = "2011,2012,2013,2014,2015,2016,2017,2019,2021".split(",")
-val_years   = "2018,2020".split(",")
-test_years  = "2022".split(",")
-all_years   = val_years + train_years + test_years
-
-cubeDir   = f"./data/{horizon}HOURS/INPUT/"
-targetDir = f"./data/{horizon}HOURS/TARGET/"
 parser = argparse.ArgumentParser(description="Re-evaluate a trained FogNet run.")
 parser.add_argument("--run_dir", default=os.path.join((sorted(glob.glob("./base_case_output/Run_*")) or ["./base_case_output"])[-1], "seed_1"),
-                    help="Folder with best_model.pth and norm_stats.npz [default: seed_1 of the newest Run_* folder]")
+                    help="Folder with best_model.pth, norm_stats.npz and run_summary.json [default: seed_1 of the newest Run_* folder]")
 subdir = os.path.join(parser.parse_args().run_dir, "")
+with open(os.path.join(subdir, "run_summary.json")) as fh:
+    run = json.load(fh)
+horizon, stations, data_dir = run['lead_hours'], run['stations'], run.get('data_dir', './data/')
+print(f"Run {subdir}: lead {horizon} h, stations {stations}")
 
-
-target_class = utils.targets(
-    [f"target{y}_{horizon}.csv" for y in all_years],
-    list(range(len(val_years), len(val_years) + len(train_years))),
-    list(range(len(val_years))),
-    list(range(len(val_years) + len(train_years),
-               len(val_years) + len(train_years) + len(test_years))),
-    targetDir, 0
-)
-target_list = target_class.binary_target()
-Training_targets   = target_list[0]
-Validation_targets = target_list[2]
-Testing_targets    = target_list[4]
+train_files, train_rows, train_t = load_split(data_dir, sample_keys(run['train_years'], stations), horizon)
+val_files,   val_rows,   val_t   = load_split(data_dir, sample_keys(run['val_years'], stations), horizon)
+test_files,  test_rows,  test_t  = load_split(data_dir, sample_keys(run['test_years'], stations), horizon)
+Training_targets, Validation_targets, Testing_targets = (t['VIS_Cat'].to_numpy() for t in (train_t, val_t, test_t))
 
 device = get_device()
 
 # Normalisation statistics saved by train.py from the training years
 norm_stats = load_norm_stats(os.path.join(subdir, 'norm_stats.npz'))
-train_dataset = FogNetDataset(cube_files(cubeDir, train_years, horizon), Training_targets, norm_stats, max_cache_files=4)
-val_dataset   = FogNetDataset(cube_files(cubeDir, val_years, horizon),   Validation_targets, norm_stats, max_cache_files=len(val_years))
-test_dataset  = FogNetDataset(cube_files(cubeDir, test_years, horizon),  Testing_targets, norm_stats, max_cache_files=len(test_years))
+train_dataset = FogNetDataset(train_files, train_rows, Training_targets, norm_stats, max_cache_files=2)
+val_dataset   = FogNetDataset(val_files,   val_rows,   Validation_targets, norm_stats, max_cache_files=2)
+test_dataset  = FogNetDataset(test_files,  test_rows,  Testing_targets, norm_stats, max_cache_files=2)
 
-model = FogNet(*train_dataset.shapes, filters=48, dropout=0.4, num_classes=2).to(device)
+model = FogNet(*train_dataset.shapes, filters=run['filters'], dropout=run['dropout'], num_classes=2).to(device)
 model.load_state_dict(torch.load(os.path.join(subdir, 'best_model.pth'), map_location=device))
 
 train_loader = DataLoader(train_dataset, batch_size=32, shuffle=False)

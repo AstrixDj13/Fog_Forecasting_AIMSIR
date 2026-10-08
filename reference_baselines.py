@@ -2,18 +2,21 @@
 reference_baselines.py
 ======================
 Simple reference forecasts for the FogNet benchmark, scored exactly like FogNet:
-same years, same samples, probability threshold chosen for maximum HSS on the
-training years and applied unchanged to validation and test (paper Section 3.1).
+same station-years, same samples, probability threshold chosen for maximum HSS on
+the training samples and applied unchanged to validation and test (paper Section 3.1).
 
   Climatology          constant probability (the training fog rate): no skill, HSS = 0
-  Persistence          fog at the input time t  ->  fog at t + lead (same time of day for 24 h)
+  Persistence          fog observed at the input time t -> fog at t + lead
+                       (not defined at lead 0, where it would be the label itself)
   Logistic regression  FogNet's input predictors (all groups and input times) at the
-                       grid point nearest Cork, standardised on the training years
+                       grid point at the centre of each station patch, standardised on
+                       the training samples
 
-If FogNet does not beat these, the limit is the information in the inputs, not the network.
+Scores are reported pooled over stations and per station.
 
 Usage:
-  python reference_baselines.py --train_years 2011,...  --val_years 2018,2020 --test_years 2022
+  python reference_baselines.py --lead_hours 24 --stations EICK,EIKN,EIWF \\
+      --train_years 2011,... --val_years 2018,2020 --test_years 2022 --out reference_baselines.csv
 """
 import argparse
 import glob
@@ -25,18 +28,10 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegression
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src'))
-import cnn_evaluate                                  # noqa: E402
-from fognet_data import cube_files, load_cube  # noqa: E402
+import cnn_evaluate                                                  # noqa: E402
+from fognet_data import load_split, load_cube, sample_keys, target_dir  # noqa: E402
 
-# 32 x 32 domain grid, as in prepare_base_case_data.get_interpolation_indices
-GRID_LATS = np.linspace(53.52, 50.12, 32)
-GRID_LONS = np.linspace(-11.29, -5.69, 32)
-CORK = (51.8413, -8.4911)
-
-
-def load_targets(target_dir, years, lead):
-    return [pd.read_csv(os.path.join(target_dir, f"target{y}_{lead}.csv"), dtype={'InputDate': str, 'Date': str})
-            for y in years]
+SPLITS = ('training', 'validation', 'testing')
 
 
 def as_probs(p_nonfog):
@@ -45,11 +40,16 @@ def as_probs(p_nonfog):
     return np.c_[1.0 - p_nonfog, p_nonfog]
 
 
-def point_features(cube_dir, years, lead, row, col):
-    """All predictors of every group at one grid point: (samples, features)."""
+def centre_features(files, rows):
+    """All predictors of every group at the patch-centre grid point: (samples, features)."""
     per_group = []
-    for files in cube_files(cube_dir, years, lead):
-        per_group.append(np.concatenate([np.asarray(load_cube(f)[:, row, col, :]) for f in files]))
+    for group_files in files:
+        parts = []
+        for path, r in zip(group_files, rows):
+            cube = load_cube(path)
+            row_c, col_c = cube.shape[1] // 2, cube.shape[2] // 2
+            parts.append(np.asarray(cube[r][:, row_c, col_c, :]))
+        per_group.append(np.concatenate(parts))
     return np.concatenate(per_group, axis=1)
 
 
@@ -57,6 +57,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data_dir", default="./data")
     parser.add_argument("--lead_hours", type=int, default=24)
+    parser.add_argument("--stations", default="EICK")
     parser.add_argument("--train_years", default="2011,2012,2013,2014,2015,2016,2017,2019,2021")
     parser.add_argument("--val_years", default="2018,2020")
     parser.add_argument("--test_years", default="2022")
@@ -64,49 +65,61 @@ def main():
     args = parser.parse_args()
 
     lead = args.lead_hours
-    target_dir = os.path.join(args.data_dir, f"{lead}HOURS", "TARGET")
-    cube_dir = os.path.join(args.data_dir, f"{lead}HOURS", "INPUT")
-    splits = {name: years.split(",") for name, years in
-              [('training', args.train_years), ('validation', args.val_years), ('testing', args.test_years)]}
-
-    targets = {s: pd.concat(load_targets(target_dir, y, lead), ignore_index=True) for s, y in splits.items()}
-    labels = {s: targets[s]['VIS_Cat'].values.astype(int) for s in splits}
-
-    # Observed fog state at every label time in the archive, for persistence
-    observed = {}
-    for path in glob.glob(os.path.join(target_dir, f"target*_{lead}.csv")):
-        t = pd.read_csv(path, dtype={'Date': str})
-        observed.update(zip(t['Date'], t['VIS_Cat'].astype(int)))
+    stations = [s.strip().upper() for s in args.stations.split(",") if s.strip()]
+    years = {'training': args.train_years.split(","), 'validation': args.val_years.split(","),
+             'testing': args.test_years.split(",")}
+    data = {s: load_split(args.data_dir, sample_keys(years[s], stations), lead) for s in SPLITS}
+    labels = {s: data[s][2]['VIS_Cat'].to_numpy(dtype=int) for s in SPLITS}
+    station_of = {s: data[s][2]['Station'].to_numpy() for s in SPLITS}
 
     rows = []
 
-    def record(method, scores_by_split, threshold, note=""):
-        for split, scores in scores_by_split.items():
-            rows.append({'method': method, 'split': split, 'threshold': threshold, 'note': note,
-                         **dict(zip(cnn_evaluate.REPORT_LABELS, scores))})
+    def record(method, threshold, scores_by_split, probs_or_none, note):
+        """Pooled scores, plus per-station scores at the same threshold."""
+        for s in SPLITS:
+            rows.append({'method': method, 'split': s, 'station': 'all', 'threshold': threshold, 'note': note,
+                         'samples': len(labels[s]), 'fog': int((labels[s] == 0).sum()),
+                         **dict(zip(cnn_evaluate.REPORT_LABELS, scores_by_split[s]))})
+            if probs_or_none is None:
+                continue
+            y, p, mask_all = probs_or_none[s]
+            for st in stations:
+                sel = (station_of[s] == st) & mask_all
+                if sel.sum() == 0:
+                    continue
+                sc = cnn_evaluate.test_eval(y[sel], p[sel], threshold)
+                rows.append({'method': method, 'split': s, 'station': st, 'threshold': threshold, 'note': note,
+                             'samples': int(sel.sum()), 'fog': int((y[sel] == 0).sum()),
+                             **dict(zip(cnn_evaluate.REPORT_LABELS, sc))})
 
     # Climatology: constant forecast of the training fog rate
     fog_rate = float(np.mean(labels['training'] == 0))
-    probs = {s: as_probs(np.full(len(labels[s]), 1.0 - fog_rate)) for s in splits}
-    thr, scores = cnn_evaluate.evaluate_with_training_threshold(
-        *[(labels[s], probs[s]) for s in ('training', 'validation', 'testing')])
-    record('Climatology', dict(zip(splits, scores)), thr, f"constant P(fog) = {fog_rate:.3f}")
+    probs = {s: as_probs(np.full(len(labels[s]), 1.0 - fog_rate)) for s in SPLITS}
+    thr, scores = cnn_evaluate.evaluate_with_training_threshold(*[(labels[s], probs[s]) for s in SPLITS])
+    record('Climatology', thr, dict(zip(SPLITS, scores)), None, f"constant P(fog) = {fog_rate:.3f}")
 
-    # Persistence: label at input time t (samples without an observation at t are skipped)
-    pers_scores = {}
-    for s in splits:
-        obs_now = targets[s]['InputDate'].map(observed)
-        keep = obs_now.notna().values
-        pers_scores[s] = cnn_evaluate.test_eval(labels[s][keep], as_probs(obs_now[keep].values), 0.5)
-        print(f"Persistence {s}: observation at input time available for {keep.sum()}/{len(keep)} samples")
-    record('Persistence', pers_scores, 0.5, "fog at t -> fog at t + lead")
+    # Persistence: fog observed at the input time (label time of the lead-0 sample at that time)
+    if lead > 0:
+        observed = {}
+        for path in glob.glob(os.path.join(target_dir(args.data_dir, lead), f"target*_{lead}.csv")):
+            t = pd.read_csv(path, dtype={'Date': str, 'Station': str})
+            observed.update(zip(zip(t['Station'], t['Date']), t['VIS_Cat'].astype(int)))
+        pers, pers_probs = {}, {}
+        for s in SPLITS:
+            t = data[s][2]
+            obs_now = pd.Series([observed.get(k) for k in zip(t['Station'], t['InputDate'])], dtype=float)
+            keep = obs_now.notna().to_numpy()
+            p = as_probs(np.nan_to_num(obs_now.to_numpy(), nan=1.0))
+            pers[s] = cnn_evaluate.test_eval(labels[s][keep], p[keep], 0.5)
+            pers_probs[s] = (labels[s], p, keep)
+            print(f"Persistence {s}: observation at input time available for {keep.sum()}/{len(keep)} samples")
+        record('Persistence', 0.5, pers, pers_probs, "fog at t -> fog at t + lead")
+    else:
+        print("Persistence: not defined at lead 0 (it would be the label itself); skipped")
 
-    # Logistic regression on the predictors at the grid point nearest Cork
-    row = int(np.argmin(np.abs(GRID_LATS - CORK[0])))
-    col = int(np.argmin(np.abs(GRID_LONS - CORK[1])))
-    print(f"Logistic regression: grid point ({GRID_LATS[row]:.2f}N, {GRID_LONS[col]:.2f}E) nearest Cork")
-    X = {s: point_features(cube_dir, y, lead, row, col) for s, y in splits.items()}
-    for s in splits:
+    # Logistic regression on the predictors at the patch-centre grid point
+    X = {s: centre_features(data[s][0], data[s][1]) for s in SPLITS}
+    for s in SPLITS:
         if len(X[s]) != len(labels[s]):
             raise ValueError(f"{s}: {len(X[s])} input samples but {len(labels[s])} labels")
     mean, std = X['training'].mean(axis=0), X['training'].std(axis=0)
@@ -114,16 +127,18 @@ def main():
     model = LogisticRegression(max_iter=5000)
     model.fit((X['training'] - mean) / std, labels['training'])
     # predict_proba columns follow model.classes_ = [0 (fog), 1 (non-fog)]
-    probs = {s: model.predict_proba((X[s] - mean) / std) for s in splits}
-    thr, scores = cnn_evaluate.evaluate_with_training_threshold(
-        *[(labels[s], probs[s]) for s in ('training', 'validation', 'testing')])
-    record('Logistic regression', dict(zip(splits, scores)), thr, f"{X['training'].shape[1]} predictors at Cork")
+    probs = {s: model.predict_proba((X[s] - mean) / std) for s in SPLITS}
+    thr, scores = cnn_evaluate.evaluate_with_training_threshold(*[(labels[s], probs[s]) for s in SPLITS])
+    record('Logistic regression', thr, dict(zip(SPLITS, scores)),
+           {s: (labels[s], probs[s], np.ones(len(labels[s]), bool)) for s in SPLITS},
+           f"{X['training'].shape[1]} predictors at the patch centre")
 
     df = pd.DataFrame(rows)
     print(f"\nReference forecasts ({lead} h lead, threshold chosen on training data)\n")
-    print(f"{'Method':<21}{'Split':<12}{'HSS':>8}{'PSS':>8}{'POD':>8}{'FAR':>8}")
+    print(f"{'Method':<21}{'Split':<12}{'Station':<9}{'HSS':>8}{'PSS':>8}{'POD':>8}{'FAR':>8}{'fog':>7}")
     for _, r in df.iterrows():
-        print(f"{r['method']:<21}{r['split']:<12}{r['HSS']:>8.3f}{r['PSS']:>8.3f}{r['POD']:>8.3f}{r['FAR']:>8.3f}")
+        print(f"{r['method']:<21}{r['split']:<12}{r['station']:<9}{r['HSS']:>8.3f}{r['PSS']:>8.3f}"
+              f"{r['POD']:>8.3f}{r['FAR']:>8.3f}{r['fog']:>7}")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     df.to_csv(args.out, index=False)
     print(f"\nSaved {args.out}")

@@ -1,31 +1,70 @@
 """
-Loading of FogNet input cubes, shared by training, evaluation and XAI so that all
-three apply exactly the same transform.
+Loading of FogNet input cubes and labels, shared by training, evaluation, XAI and
+the reference forecasts so that all of them use exactly the same samples and transform.
 
-Each year has one cube per predictor group, written by prepare_base_case_data.py:
-    ERA5_CUBE_{year}_PhG{1..5}_{horizon}.npy   array (T, H, W, D), uncompressed
+prepare_base_case_data.py writes, per station-year key "{year}_{station}":
+    data/ERA5_INPUT/ERA5_CUBE_{key}_PhG{1..5}.npy        array (T, H, W, D), uncompressed
+    data/{lead}HOURS/TARGET/target{key}_{lead}.csv       one row per sample:
+        InputDate, Date (label time), Station, CubeRow, VIS, VIS_Cat (0 = fog, 1 = non-fog)
+Cubes are shared by all lead times; each label file selects its cube rows (CubeRow).
 All groups are 32 x 32; FogNet resamples PhG5 (sea surface) to 384 x 384 itself.
 D stacks each group's predictors at every input time (e.g. t-12 h, t-6 h, t).
 
 Inputs are standardised per variable (per group and depth index) with the mean and
-standard deviation of the training years. The paper does not describe its scaling;
-these statistics are saved next to the trained model and reused at inference.
+standard deviation of the training station-years. The paper does not describe its
+scaling; these statistics are saved next to the trained model and reused at inference.
 """
 import functools
 import os
 
 import numpy as np
-import torch
-from torch.utils.data import Dataset
+import pandas as pd
+
+try:
+    import torch
+    from torch.utils.data import Dataset
+except (ImportError, OSError):   # reference forecasts and data checks do not need PyTorch
+    torch, Dataset = None, object
 
 GROUPS = ['PhG1', 'PhG2', 'PhG3', 'PhG4', 'PhG5']
-CUBE_TEMPLATE = "ERA5_CUBE_{year}_{group}_{horizon}.npy"
+CUBE_TEMPLATE = "ERA5_CUBE_{key}_{group}.npy"
+TARGET_TEMPLATE = "target{key}_{lead}.csv"
 
 
-def cube_files(cube_dir, years, horizon):
-    """One list of per-year cube paths for each group, in GROUPS order."""
-    return [[os.path.join(cube_dir, CUBE_TEMPLATE.format(year=y, group=g, horizon=horizon))
-             for y in years] for g in GROUPS]
+def sample_keys(years, stations):
+    """Station-year keys, year-major: ['2011_EICK', '2011_EIKN', ...]."""
+    return [f"{y}_{s}" for y in years for s in stations]
+
+
+def cube_dir(data_dir):
+    return os.path.join(data_dir, "ERA5_INPUT")
+
+
+def target_dir(data_dir, lead):
+    return os.path.join(data_dir, f"{lead}HOURS", "TARGET")
+
+
+def cube_files(data_dir, keys):
+    """One list of per-key cube paths for each group, in GROUPS order."""
+    return [[os.path.join(cube_dir(data_dir), CUBE_TEMPLATE.format(key=k, group=g)) for k in keys] for g in GROUPS]
+
+
+def read_targets(data_dir, keys, lead):
+    """Label tables for the given keys, concatenated in key order (the sample order)."""
+    frames = []
+    for k in keys:
+        df = pd.read_csv(os.path.join(target_dir(data_dir, lead), TARGET_TEMPLATE.format(key=k, lead=lead)),
+                         dtype={'InputDate': str, 'Date': str, 'Station': str})
+        df['Key'] = k
+        frames.append(df)
+    return pd.concat(frames, ignore_index=True)
+
+
+def load_split(data_dir, keys, lead):
+    """(cube file groups, cube rows per key, label table) for one split."""
+    targets = read_targets(data_dir, keys, lead)
+    rows = [targets.loc[targets['Key'] == k, 'CubeRow'].to_numpy(dtype=np.int64) for k in keys]
+    return cube_files(data_dir, keys), rows, targets
 
 
 def load_cube(path):
@@ -33,15 +72,16 @@ def load_cube(path):
     return np.load(path, mmap_mode='r')
 
 
-def compute_norm_stats(file_groups, chunk=64):
-    """Per-variable mean and std over all samples and grid points of the given files."""
+def compute_norm_stats(file_groups, rows=None, chunk=64):
+    """Per-variable mean and std over the given samples (all rows if rows is None) and grid points."""
     stats = []
     for files in file_groups:
         total, total_sq, count = None, None, 0
-        for path in files:
+        for fi, path in enumerate(files):
             arr = load_cube(path)
-            for start in range(0, arr.shape[0], chunk):
-                block = np.asarray(arr[start:start + chunk], dtype=np.float64)
+            idx = np.arange(arr.shape[0]) if rows is None else rows[fi]
+            for start in range(0, len(idx), chunk):
+                block = np.asarray(arr[idx[start:start + chunk]], dtype=np.float64)
                 s = block.sum(axis=(0, 1, 2))
                 sq = (block ** 2).sum(axis=(0, 1, 2))
                 total = s if total is None else total + s
@@ -68,36 +108,40 @@ def load_norm_stats(path):
 
 class FogNetDataset(Dataset):
     """
-    Lazily loads the 5 group cubes for a list of years and yields
+    Lazily loads the 5 group cubes for a list of station-year files and yields
     ((x_g1, ..., x_g5), label), each x of shape (1, D, H, W), standardised.
+    rows[fi] lists the cube rows of file fi that are samples, in label order.
 
     Cubes are memory-mapped; an LRU cache keeps the open maps of up to
-    max_cache_files years per group.
+    max_cache_files files per group.
     """
-    def __init__(self, file_groups, labels, norm_stats, max_cache_files=None, log=None):
+    def __init__(self, file_groups, rows, labels, norm_stats, max_cache_files=None, log=None):
         assert len(file_groups) == len(GROUPS)
+        assert len(rows) == len(file_groups[0])
         self._file_groups = file_groups
+        self._rows = [np.asarray(r, dtype=np.int64) for r in rows]
         self._norm = norm_stats
         self._log = log or (lambda msg: None)
         cache_size = max_cache_files * len(GROUPS) if max_cache_files else None
         self._array_cache = functools.lru_cache(maxsize=cache_size)(self._load_file)
 
-        # Cumulative sample counts per year, from the first group's cubes
-        self._cum_sizes, running = [], 0
-        for fi in range(len(file_groups[0])):
-            running += self._array_cache(0, fi).shape[0]
-            self._cum_sizes.append(running)
-        self._total = self._cum_sizes[-1]
+        # Cumulative sample counts per file
+        self._cum_sizes = list(np.cumsum([len(r) for r in self._rows]))
+        self._total = int(self._cum_sizes[-1])
+        for fi, r in enumerate(self._rows):
+            if len(r) and r.max() >= self._array_cache(0, fi).shape[0]:
+                raise ValueError(f"{self._file_groups[0][fi]}: label rows exceed the cube length")
 
         # Model input shapes (C, D, H, W), from an actual transformed row
-        self.shapes = [tuple(self._get_row(g, 0, 0).shape) for g in range(len(GROUPS))]
+        first = next(fi for fi, r in enumerate(self._rows) if len(r))
+        self.shapes = [tuple(self._get_row(g, first, 0).shape) for g in range(len(GROUPS))]
 
         if hasattr(labels, 'values'):
             labels = labels.values
         labels = np.asarray(labels, dtype=np.int64).ravel()
         if len(labels) != self._total:
             raise ValueError(f"{len(labels)} labels for {self._total} input samples")
-        self.labels = torch.tensor(labels, dtype=torch.long)
+        self.labels = torch.tensor(labels, dtype=torch.long) if torch is not None else labels
 
     def _load_file(self, group_idx, fi):
         path = self._file_groups[group_idx][fi]
@@ -112,8 +156,10 @@ class FogNetDataset(Dataset):
 
     def _get_row(self, group_idx, fi, local):
         mean, std = self._norm[group_idx]
-        row = (np.asarray(self._array_cache(group_idx, fi)[local], dtype=np.float32) - mean) / std  # (H, W, D)
-        return torch.from_numpy(np.ascontiguousarray(row.transpose(2, 0, 1)[None]))           # (1, D, H, W)
+        cube_row = self._rows[fi][local]
+        row = (np.asarray(self._array_cache(group_idx, fi)[cube_row], dtype=np.float32) - mean) / std  # (H, W, D)
+        row = np.ascontiguousarray(row.transpose(2, 0, 1)[None])                                        # (1, D, H, W)
+        return torch.from_numpy(row) if torch is not None else row
 
     def __len__(self):
         return self._total

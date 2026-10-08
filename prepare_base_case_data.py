@@ -1,23 +1,34 @@
 """
 prepare_base_case_data.py
 =========================
-Prepares FogNet input cubes and target labels from OpenShift ERA5 Zarr Data.
+Prepares FogNet input cubes and fog labels from the ERA5 Zarr store on S3.
+
+Each sample is an (input time, station) pair. Its inputs are a 32 x 32 patch of
+ERA5 predictors (paper Table 1 groups, at t - 12 h, t - 6 h and t) centred on the
+station; its label is the fog state observed at the station at t + lead.
+
+Input cubes do not depend on the lead time, so they are written once per
+station and year:
+    data/ERA5_INPUT/ERA5_CUBE_{year}_{station}_PhG{1..5}.npy     (T, 32, 32, D)
+    data/ERA5_INPUT/patch_{station}.json                         patch coordinates
+and labels once per lead time, pointing at cube rows:
+    data/{lead}HOURS/TARGET/target{year}_{station}_{lead}.csv
+        InputDate, Date (label time), Station, CubeRow, VIS, VIS_Cat (0 = fog, 1 = non-fog)
 
 TARGET_MODE controls how fog labels are derived:
-  A  - Physics proxy: T2m - Td2m spread < 2.5 C
-  B  - ERA5 visibility (using cloud cover & spread)
-  C  - ASOS station data (downloads from Iowa State Mesonet API)
+  A  - Physics proxy: patch-mean T2m - Td2m spread below a threshold
+  B  - Low cloud cover and T - Td spread (falls back to A if lcc is absent)
+  C  - METAR reports from the Iowa State Mesonet (one station per patch)
 
 Usage:
-  python prepare_base_case_data.py --start_year 2018 --end_year 2023 --target_mode A --lead_hours 24
-
-Inputs at time t are labelled with fog at t + lead_hours (a forecast, as in FogNet).
-Each group stacks its predictors at t - 12 h, t - 6 h and t (--history_hours).
+  python prepare_base_case_data.py --start_year 2011 --end_year 2022 --target_mode C \
+      --stations EICK,EIKN,EIWF --lead_hours 0,6,12,24
 """
 
 import os
 import sys
 import argparse
+import json
 import numpy as np
 import pandas as pd
 import io
@@ -31,26 +42,35 @@ from collections import OrderedDict
 from datetime import datetime, timedelta
 from scipy.spatial import cKDTree
 
+# Airport coordinates (degrees north, degrees east)
+STATIONS = {
+    'EICK': (51.8413, -8.4911),   # Cork
+    'EIKN': (53.9103, -8.8185),   # Knock (Ireland West)
+    'EIWF': (52.1872, -7.0869),   # Waterford
+    'EINN': (52.7020, -8.9248),   # Shannon
+    'EIDW': (53.4213, -6.2701),   # Dublin
+    'EIME': (53.3017, -6.4512),   # Casement
+    'EIKY': (52.1809, -9.5238),   # Kerry
+    'EISG': (54.2802, -8.5992),   # Sligo
+    'EIDL': (55.0442, -8.3410),   # Donegal
+}
+
 # ─── Argument Parsing ────────────────────────────────────────────────────────
 parser = argparse.ArgumentParser()
-parser.add_argument("--start_year", type=int, default=2021, help="Start year")
+parser.add_argument("--start_year", type=int, default=2011, help="Start year")
 parser.add_argument("--end_year", type=int, default=2022, help="End year (inclusive)")
 parser.add_argument("--years", default=None,
     help="Comma-separated list of years; overrides --start_year/--end_year")
-parser.add_argument("--lead_hours", type=int, default=24,
-    help="Forecast lead time: inputs at time t are labelled with fog at t + lead_hours. Default=24")
+parser.add_argument("--stations", default="EICK",
+    help=f"Comma-separated station IDs; one patch and label series per station. Known: {','.join(STATIONS)}")
+parser.add_argument("--lead_hours", default="24",
+    help="Comma-separated lead times: inputs at t are labelled with fog at t + lead. Default=24")
 parser.add_argument(
-    "--target_mode", choices=["A", "B", "C"], default="A",
-    help="Label source: A=T-Td proxy, B=ERA5 visibility (CDS), C=ASOS stations"
-)
-parser.add_argument(
-    "--asos_stations", default="EICK",
-    help="Comma-separated METAR station IDs for mode C; fog if any station reports fog. Default=EICK (Cork)"
-)
+    "--target_mode", choices=["A", "B", "C"], default="C",
+    help="Label source: A=T-Td proxy, B=low cloud + T-Td, C=METAR at the station")
 parser.add_argument(
     "--fog_max_wind_kt", type=float, default=15.0,
-    help="Mode C: reports with wind speed at or above this (kt) are not counted as fog. Default=15 kt"
-)
+    help="Mode C: reports with wind speed at or above this (kt) are not counted as fog. Default=15 kt")
 parser.add_argument(
     "--months", default="all",
     help="Comma-separated months (of the label time) to keep, or 'all'. Default=all")
@@ -59,28 +79,46 @@ parser.add_argument(
     help="Comma-separated hours before t whose fields are stacked with those at t "
          "(e.g. '6,12' -> t-12, t-6, t); '' for t only. Default=6,12")
 parser.add_argument(
+    "--patch_span_deg", default="3.4,5.6",
+    help="Latitude,longitude extent of the 32 x 32 patch in degrees (about 384 km, as in the paper). Default=3.4,5.6")
+parser.add_argument(
     "--fog_threshold_vis", type=float, default=1000.0,
-    help="Visibility threshold in metres for fog (modes B & C). Default=1000m"
-)
+    help="Visibility threshold in metres for fog (modes B & C). Default=1000m")
 parser.add_argument(
     "--fog_threshold_spread", type=float, default=2.5,
-    help="T-Td spread threshold in Kelvin for fog (mode A). Default=2.5 K"
-)
+    help="T-Td spread threshold in Kelvin for fog (mode A). Default=2.5 K")
+parser.add_argument("--overwrite", action="store_true",
+    help="Rebuild station-years whose cubes and labels already exist")
 args = parser.parse_args()
 
-# ─── Paths ───────────────────────────────────────────────────────────────────
-output_input_dir  = f"./data/{args.lead_hours}HOURS/INPUT/"
-output_target_dir = f"./data/{args.lead_hours}HOURS/TARGET/"
+# ─── Paths and settings ──────────────────────────────────────────────────────
+DATA_DIR = "./data"
+CUBE_DIR = os.path.join(DATA_DIR, "ERA5_INPUT")
+os.makedirs(CUBE_DIR, exist_ok=True)
 
-os.makedirs(output_input_dir,  exist_ok=True)
-os.makedirs(output_target_dir, exist_ok=True)
+def target_dir(lead):
+    return os.path.join(DATA_DIR, f"{lead}HOURS", "TARGET")
 
-print(f"Target labeling mode: {args.target_mode}")
-print(f"Lead time: {args.lead_hours} h")
+stations = [s.strip().upper() for s in args.stations.split(",") if s.strip()]
+unknown = [s for s in stations if s not in STATIONS]
+if unknown:
+    raise SystemExit(f"Unknown station(s) {unknown}; add their coordinates to STATIONS")
+leads = sorted({int(h) for h in args.lead_hours.split(",") if h.strip()})
 months = None if args.months.lower() == "all" else {int(m) for m in args.months.split(",")}
-print(f"Months kept (label time): {'all' if months is None else sorted(months)}")
 history_hours = sorted({int(h) for h in args.history_hours.split(",") if h.strip()}, reverse=True)
 offsets_hours = [-h for h in history_hours] + [0]          # oldest first, e.g. [-12, -6, 0]
+span_lat, span_lon = (float(v) for v in args.patch_span_deg.split(","))
+for lead in leads:
+    os.makedirs(target_dir(lead), exist_ok=True)
+
+if args.target_mode in ("A", "B") and 0 in leads:
+    raise SystemExit("Modes A and B derive the label from ERA5 fields that are also inputs; at lead 0 the "
+                     "label would be computed from the inputs themselves. Use mode C (METAR) for lead 0.")
+
+print(f"Target labeling mode: {args.target_mode}")
+print(f"Stations: {', '.join(stations)}")
+print(f"Lead times: {', '.join(f'{l} h' for l in leads)}")
+print(f"Months kept (label time): {'all' if months is None else sorted(months)}")
 print(f"Input times: {', '.join('t' if o == 0 else f't{o:+d} h' for o in offsets_hours)}")
 
 # ─── S3 Zarr Connection ──────────────────────────────────────────────────────
@@ -100,31 +138,45 @@ def open_zarr_dataset():
         print(f"Error connecting to S3 Zarr: {e}")
         sys.exit(1)
 
-# ─── Grid Interpolation (Nearest Neighbor via cKDTree) ───────────────────────
-def get_interpolation_indices(ds, target_shape=(32, 32)):
-    """
-    Finds the 1D cell indices in the Zarr store that map to the regular 32x32 
-    Irish domain bounding box grid using a KDTree.
-    """
-    lats = ds["latitudes"].values
-    lons = ds["longitudes"].values
-    
-    valid_mask = np.isfinite(lats) & np.isfinite(lons)
-    valid_indices = np.where(valid_mask)[0]
-    input_coords = np.column_stack((lats[valid_mask], lons[valid_mask]))
-    
-    # Irish domain bounding box
-    out_lats = np.linspace(53.52, 50.12, target_shape[0])  # North to South usually for images
-    out_lons = np.linspace(-11.29, -5.69, target_shape[1]) # West to East
-    
-    out_lon_grid, out_lat_grid = np.meshgrid(out_lons, out_lats)
-    target_coords = np.column_stack((out_lat_grid.ravel(), out_lon_grid.ravel()))
-    
-    tree = cKDTree(input_coords)
-    distances, kdtree_indices = tree.query(target_coords)
-    indices = valid_indices[kdtree_indices]
-    
-    return indices, target_shape
+# ─── Grid Interpolation (Nearest Neighbour) ──────────────────────────────────
+def _unit_vectors(lat, lon):
+    """Points on the unit sphere, so nearest-neighbour search uses true distances and
+    works for any longitude convention (0..360 or -180..180)."""
+    la, lo = np.radians(lat), np.radians(lon)
+    return np.column_stack((np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)))
+
+
+class GridMapper:
+    """Nearest ERA5 cell for each point of a regular patch."""
+    def __init__(self, ds):
+        lats, lons = ds["latitudes"].values, ds["longitudes"].values
+        valid = np.isfinite(lats) & np.isfinite(lons)
+        self.valid_indices = np.where(valid)[0]
+        self.lats, self.lons = lats[valid], lons[valid]
+        self.tree = cKDTree(_unit_vectors(self.lats, self.lons))
+        print(f"ERA5 grid: {valid.sum()} cells, longitudes {np.nanmin(lons):.2f} to {np.nanmax(lons):.2f}")
+
+    def patch(self, center_lat, center_lon, shape=(32, 32)):
+        """Cell indices (row-major, north to south, west to east) of a patch centred on a point."""
+        out_lats = np.linspace(center_lat + span_lat / 2, center_lat - span_lat / 2, shape[0])
+        out_lons = np.linspace(center_lon - span_lon / 2, center_lon + span_lon / 2, shape[1])
+        lon_grid, lat_grid = np.meshgrid(out_lons, out_lats)
+        dist, k = self.tree.query(_unit_vectors(lat_grid.ravel(), lon_grid.ravel()))
+        dist_km = 2 * 6371.0 * np.arcsin(np.clip(dist / 2, 0, 1))
+        got_lat = self.lats[k]
+        got_lon = ((self.lons[k] + 180.0) % 360.0) - 180.0
+        info = {
+            'center': [center_lat, center_lon], 'span_deg': [span_lat, span_lon], 'shape': list(shape),
+            'requested_corners': {'NW': [out_lats[0], out_lons[0]], 'SE': [out_lats[-1], out_lons[-1]]},
+            'matched_corners': {'NW': [float(got_lat[0]), float(got_lon[0])],
+                                'SE': [float(got_lat[-1]), float(got_lon[-1])]},
+            'max_match_distance_km': float(dist_km.max()), 'mean_match_distance_km': float(dist_km.mean()),
+        }
+        # N320 cells are ~31 km apart, so every point should have a cell within ~25 km
+        if dist_km.max() > 50:
+            raise RuntimeError(f"Patch at ({center_lat}, {center_lon}) matched cells up to "
+                               f"{dist_km.max():.0f} km away: check the grid coordinates")
+        return self.valid_indices[k], shape, info
 
 # ─── Channel Definitions ─────────────────────────────────────────────────────
 # Predictors follow Kamangir et al. (2021), Table 1 and Section 2.2, using the
@@ -223,7 +275,7 @@ def extract_features(ds_slice, indices, target_shape=(32, 32)):
 
 
 # ─── Cube Saving ─────────────────────────────────────────────────────────────
-def save_cube(features, rows_per_offset, prefix, var_names):
+def save_cube(features, rows_per_offset, key, group, var_names):
     """
     Save a (samples, H, W, D) cube. The variable axis stacks var_names at each input
     time, oldest first: D = [vars at t-12 h, vars at t-6 h, vars at t], as the paper
@@ -235,10 +287,18 @@ def save_cube(features, rows_per_offset, prefix, var_names):
     cube = np.stack([features[v][rows] for rows in rows_per_offset for v in var_names], axis=-1)
     # Uncompressed .npy so training can memory-map it. Written to a temporary file
     # and renamed, so an interrupted run never leaves a truncated cube behind.
-    path = os.path.join(output_input_dir, f"{prefix}.npy")
+    path = os.path.join(CUBE_DIR, f"ERA5_CUBE_{key}_{group}.npy")
     with open(path + ".tmp", "wb") as fh:
         np.save(fh, cube.astype(np.float32))
     os.replace(path + ".tmp", path)
+
+
+def cube_paths(key):
+    return [os.path.join(CUBE_DIR, f"ERA5_CUBE_{key}_{group}.npy") for group in PHYSICAL_GROUPS]
+
+
+def label_paths(year, station):
+    return [os.path.join(target_dir(lead), f"target{year}_{station}_{lead}.csv") for lead in leads]
 
 # ─── Target Mode A: T-Td Spread ──────────────────────────────────────────────
 def targets_mode_a(ds_slice, indices, target_shape, threshold_k):
@@ -381,6 +441,7 @@ def _download_metar(params, cache_name, attempts=6, first_wait_s=30):
 
 
 def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
+    # station_ids_str: one station ID (or a comma-separated list, fog if any reports fog)
     """
     Fog labels from METAR reports (Iowa State Mesonet API) at each time in ds_slice.
 
@@ -459,87 +520,99 @@ if __name__ == "__main__":
     cluster = LocalCluster(n_workers=4, threads_per_worker=2, memory_limit='4GB')
     client = Client(cluster)
     print(f"Dask dashboard: {client.dashboard_link}")
-    
+
     print("Opening Zarr store from S3...")
     ds = open_zarr_dataset()
-    
-    print("Computing KDTree interpolation indices for 32x32 regular grid...")
-    indices, target_shape = get_interpolation_indices(ds)
-    
+    mapper = GridMapper(ds)
+
     times_array = pd.to_datetime(ds["dates"].values)
+    n_times = len(times_array)
     step_hours = int(round(np.median(np.diff(times_array.values)) / np.timedelta64(1, 'h')))
-    if args.lead_hours % step_hours != 0:
-        raise ValueError(f"--lead_hours must be a multiple of the {step_hours} h data interval")
-    n_lead = args.lead_hours // step_hours
-    lead = args.lead_hours
-    if any(o % step_hours for o in offsets_hours):
-        raise ValueError(f"--history_hours must be multiples of the {step_hours} h data interval")
+    if any(l % step_hours for l in leads) or any(o % step_hours for o in offsets_hours):
+        raise ValueError(f"Lead and history hours must be multiples of the {step_hours} h data interval")
     offset_steps = [o // step_hours for o in offsets_hours]
+    lead_steps = {l: l // step_hours for l in leads}
 
     years = ([int(y) for y in args.years.split(',')] if args.years
              else range(args.start_year, args.end_year + 1))
 
-    for year in years:
-        print(f"\nProcessing {year}...")
-        valid_idx = np.where(times_array.year == year)[0]
-        if len(valid_idx) == 0:
-            raise ValueError(f"No data found for year {year} in Zarr store. Halting pipeline.")
+    for station in stations:
+        lat0, lon0 = STATIONS[station]
+        indices, target_shape, info = mapper.patch(lat0, lon0)
+        info['station'] = station
+        with open(os.path.join(CUBE_DIR, f"patch_{station}.json"), "w") as fh:
+            json.dump(info, fh, indent=2)
+        print(f"\n=== {station} ({lat0:.2f}N, {lon0:.2f}E): patch NW {info['matched_corners']['NW']}, "
+              f"SE {info['matched_corners']['SE']}, max match distance {info['max_match_distance_km']:.1f} km")
 
-        # Each input time t is labelled with fog at t + lead. Labels for the last
-        # inputs of the year come from the start of the next year; inputs whose
-        # label time lies beyond the end of the archive are dropped.
-        # History fields for the first inputs of the year come from the end of the
-        # previous year; inputs without the full history in the archive are dropped.
-        label_idx = valid_idx + n_lead
-        keep = (label_idx < len(times_array)) & (valid_idx + min(offset_steps) >= 0)
-        input_idx, label_idx = valid_idx[keep], label_idx[keep]
-        gaps = (times_array[label_idx] - times_array[input_idx]) != pd.Timedelta(hours=lead)
-        for o, k in zip(offsets_hours, offset_steps):
-            gaps |= (times_array[input_idx + k] - times_array[input_idx]) != pd.Timedelta(hours=o)
-        if gaps.any():
-            raise ValueError(f"{int(gaps.sum())} samples in {year} have input, history or label times "
-                             "at the wrong spacing (gap in the Zarr time axis)")
-        if (~keep).any():
-            print(f"  Dropping {int((~keep).sum())} inputs without a label {lead} h ahead "
-                  "or without the full input history.")
+        for year in years:
+            key = f"{year}_{station}"
+            if not args.overwrite and all(map(os.path.exists, cube_paths(key) + label_paths(year, station))):
+                print(f"\n{key}: cubes and labels already exist, skipping")
+                continue
+            print(f"\nProcessing {key}...")
+            valid_idx = np.where(times_array.year == year)[0]
+            if len(valid_idx) == 0:
+                raise ValueError(f"No data found for year {year} in Zarr store. Halting pipeline.")
 
-        ds_label = ds.isel(time=label_idx)
-        if args.target_mode == "A":
-            df = targets_mode_a(ds_label, indices, target_shape, args.fog_threshold_spread)
-        elif args.target_mode == "B":
-            df = targets_mode_b(ds_label, indices, target_shape, args.fog_threshold_spread)
-        elif args.target_mode == "C":
-            df = targets_mode_c(ds_label, args.asos_stations, args.fog_threshold_vis, args.fog_max_wind_kt)
+            # Inputs: every time of the year with its full history in the archive.
+            # History fields for early January come from the end of the previous year.
+            input_idx = valid_idx[valid_idx + min(offset_steps) >= 0]
+            for o, k in zip(offsets_hours, offset_steps):
+                if ((times_array[input_idx + k] - times_array[input_idx]) != pd.Timedelta(hours=o)).any():
+                    raise ValueError(f"{key}: history times at the wrong spacing (gap in the Zarr time axis)")
 
-        # Keep labelled samples whose label time falls in the selected months.
-        label_months = times_array[label_idx].month
-        in_season = np.ones(len(df), bool) if months is None else np.isin(label_months, list(months))
-        mask = in_season & (df['VIS_Cat'].values >= 0)
-        print(f"  Keeping {int(mask.sum())}/{len(df)} samples "
-              f"({int((~in_season).sum())} outside selected months, "
-              f"{int((in_season & (df['VIS_Cat'].values < 0)).sum())} with no observation)")
-        input_idx = input_idx[mask]
-        df = df[mask].reset_index(drop=True)
-        if len(df) == 0:
-            raise ValueError(f"No samples left for {year} after filtering")
+            # Labels for every time any lead needs: from the first input to the last input
+            # plus the longest lead (late-December labels come from the next January).
+            lab_lo = int(input_idx[0])
+            lab_hi = int(min(input_idx[-1] + max(lead_steps.values()), n_times - 1))
+            label_range = np.arange(lab_lo, lab_hi + 1)
+            ds_label = ds.isel(time=label_range)
+            if args.target_mode == "A":
+                labels = targets_mode_a(ds_label, indices, target_shape, args.fog_threshold_spread)
+            elif args.target_mode == "B":
+                labels = targets_mode_b(ds_label, indices, target_shape, args.fog_threshold_spread)
+            else:
+                labels = targets_mode_c(ds_label, station, args.fog_threshold_vis, args.fog_max_wind_kt)
 
-        # Fetch every time needed (inputs and their history) once
-        needed = np.unique(np.concatenate([input_idx + k for k in offset_steps]))
-        print(f"  Extracting and regridding features for {len(needed)} times...")
-        features = extract_features(ds.isel(time=needed), indices, target_shape)
-        rows_per_offset = [np.searchsorted(needed, input_idx + k) for k in offset_steps]
+            # Input cubes (shared by all lead times): one row per input time
+            needed = np.unique(np.concatenate([input_idx + k for k in offset_steps]))
+            print(f"  Extracting and regridding features for {len(needed)} times...")
+            features = extract_features(ds.isel(time=needed), indices, target_shape)
+            rows_per_offset = [np.searchsorted(needed, input_idx + k) for k in offset_steps]
+            for group, var_names in PHYSICAL_GROUPS.items():
+                save_cube(features, rows_per_offset, key, group, var_names)
 
-        n_samples = len(input_idx)
-        for group, var_names in PHYSICAL_GROUPS.items():
-            save_cube(features, rows_per_offset, f"ERA5_CUBE_{year}_{group}_{lead}", var_names)
+            # Labels per lead time
+            for lead in leads:
+                lab_idx = input_idx + lead_steps[lead]
+                ok = lab_idx <= lab_hi
+                spacing = (times_array[np.minimum(lab_idx, n_times - 1)] - times_array[input_idx])
+                if (ok & (spacing != pd.Timedelta(hours=lead))).any():
+                    raise ValueError(f"{key}: label times at the wrong spacing (gap in the Zarr time axis)")
+                lab = labels.iloc[np.where(ok, lab_idx - lab_lo, 0)].reset_index(drop=True)
+                vis_cat = np.where(ok, lab['VIS_Cat'].values, -1)
+                in_season = ok.copy() if months is None else ok & np.isin(times_array[np.minimum(lab_idx, n_times - 1)].month, list(months))
+                keep = in_season & (vis_cat >= 0)
+                rows = np.where(keep)[0]
+                df = pd.DataFrame({
+                    'InputDate': [t.strftime('%Y%m%d%H') for t in times_array[input_idx[rows]]],
+                    'Date':      lab['Date'].values[rows],
+                    'Station':   station,
+                    'CubeRow':   rows,
+                    'VIS':       lab['VIS'].values[rows] if 'VIS' in lab else np.nan,
+                    'VIS_Cat':   vis_cat[rows].astype(int),
+                })
+                path = os.path.join(target_dir(lead), f"target{year}_{station}_{lead}.csv")
+                df.to_csv(path + ".tmp", index=False)
+                os.replace(path + ".tmp", path)
+                n_fog = int((df['VIS_Cat'] == 0).sum())
+                print(f"  Lead {lead:>2} h: {len(df)}/{len(input_idx)} samples kept "
+                      f"({int((~ok).sum())} beyond archive, {int((ok & ~in_season).sum())} outside months, "
+                      f"{int((in_season & (vis_cat < 0)).sum())} no observation), "
+                      f"{n_fog} fog ({100 * n_fog / max(len(df), 1):.1f}%) -> {path}")
 
-        assert len(df) == n_samples, "Targets and input cubes are misaligned"
-        df.insert(0, 'InputDate', [t.strftime('%Y%m%d%H') for t in times_array[input_idx]])
-        path = os.path.join(output_target_dir, f"target{year}_{lead}.csv")
-        df.to_csv(path, index=False)
-        print(f"  Targets saved -> {path}  (Date = label time, InputDate = input time)")
-
-        print(f"Finished {year}. Generated {n_samples} samples.")
+            print(f"Finished {key}: {len(input_idx)} input times.")
 
     client.close()
     cluster.close()
