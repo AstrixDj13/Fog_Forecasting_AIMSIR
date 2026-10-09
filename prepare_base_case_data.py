@@ -423,10 +423,13 @@ def _download_metar(params, cache_name, attempts=6, first_wait_s=30):
         try:
             resp = requests.get(url, params=params, timeout=300)
             if resp.status_code == 200:
-                os.makedirs(METAR_CACHE_DIR, exist_ok=True)
-                with open(cache_path + ".tmp", "w", encoding="utf-8") as fh:
-                    fh.write(resp.text)
-                os.replace(cache_path + ".tmp", cache_path)
+                # Cache only replies with data rows: an empty reply may be a temporary gap
+                # on the service side and should be retried on the next run.
+                if len(resp.text.strip().splitlines()) > 1:
+                    os.makedirs(METAR_CACHE_DIR, exist_ok=True)
+                    with open(cache_path + ".tmp", "w", encoding="utf-8") as fh:
+                        fh.write(resp.text)
+                    os.replace(cache_path + ".tmp", cache_path)
                 return resp.text
             if resp.status_code not in RETRY_STATUS:
                 raise RuntimeError(f"[Mode C] METAR API returned {resp.status_code}")
@@ -475,8 +478,12 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
     text = _download_metar(params, cache_name)
 
     obs = pd.read_csv(io.StringIO(text), comment='#', na_values=['M'])
-    if obs.empty or 'vsby' not in obs.columns:
-        raise RuntimeError("[Mode C] No METAR observations parsed. Response sample:\n" + text[:500])
+    if 'vsby' not in obs.columns:
+        raise RuntimeError("[Mode C] Unexpected METAR reply. Response sample:\n" + text[:500])
+    if obs.empty:
+        print(f"  [Mode C] WARNING: no METAR reports for {stations} in this period; all times marked as missing")
+        return pd.DataFrame({'Date': [t.strftime('%Y%m%d%H') for t in times],
+                             'VIS': np.nan, 'VIS_Cat': np.full(len(times), -1)})
     obs['valid'] = pd.to_datetime(obs['valid'])
     obs['vis_m'] = pd.to_numeric(obs['vsby'], errors='coerce') * 1609.34     # statute miles -> m
     obs['sknt'] = pd.to_numeric(obs['sknt'], errors='coerce')
@@ -501,10 +508,8 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
 
     fog_labels = np.array(fog_labels)
     n_valid = int((fog_labels >= 0).sum())
-    if n_valid == 0:
-        raise RuntimeError("[Mode C] All timestamps are missing METAR observations")
     fog_count = int((fog_labels == 0).sum())
-    print(f"  [Mode C] Fog events: {fog_count}/{n_valid} ({fog_count/n_valid*100:.1f}%)  "
+    print(f"  [Mode C] Fog events: {fog_count}/{n_valid} ({fog_count/max(n_valid, 1)*100:.1f}%)  "
           f"missing: {len(fog_labels) - n_valid}  removed by wind rule: {n_wind_vetoed}")
 
     df = pd.DataFrame({
@@ -547,8 +552,10 @@ if __name__ == "__main__":
 
         for year in years:
             key = f"{year}_{station}"
-            if not args.overwrite and all(map(os.path.exists, cube_paths(key) + label_paths(year, station))):
-                print(f"\n{key}: cubes and labels already exist, skipping")
+            labels_done = all(map(os.path.exists, label_paths(year, station)))
+            no_data = labels_done and all(len(pd.read_csv(p)) == 0 for p in label_paths(year, station))
+            if not args.overwrite and labels_done and (no_data or all(map(os.path.exists, cube_paths(key)))):
+                print(f"\n{key}: {'no observations (recorded earlier)' if no_data else 'cubes and labels already exist'}, skipping")
                 continue
             print(f"\nProcessing {key}...")
             valid_idx = np.where(times_array.year == year)[0]
@@ -574,6 +581,13 @@ if __name__ == "__main__":
                 labels = targets_mode_b(ds_label, indices, target_shape, args.fog_threshold_spread)
             else:
                 labels = targets_mode_c(ds_label, station, args.fog_threshold_vis, args.fog_max_wind_kt)
+
+            # A station-year without any observation gets empty label files and no cubes
+            if (labels['VIS_Cat'].values < 0).all():
+                for path in label_paths(year, station):
+                    pd.DataFrame(columns=['InputDate', 'Date', 'Station', 'CubeRow', 'VIS', 'VIS_Cat']).to_csv(path, index=False)
+                print(f"  {key}: no observations at all; empty label files written, no cubes. Skipping.")
+                continue
 
             # Input cubes (shared by all lead times): one row per input time
             needed = np.unique(np.concatenate([input_idx + k for k in offset_steps]))

@@ -66,7 +66,8 @@ echo "[STEP 1] Checking data availability..."
 DATA_MISSING=0
 for YEAR in $(seq $START_YEAR $END_YEAR); do
     for ST in ${STATIONS//,/ }; do
-        [ -f "./data/ERA5_INPUT/ERA5_CUBE_${YEAR}_${ST}_PhG1.npy" ] || DATA_MISSING=1
+        # Label files are written last, so their presence means the station-year is done
+        # (station-years without any observation have empty label files and no cubes)
         for LEAD in $LEADS; do
             [ -f "./data/${LEAD}HOURS/TARGET/target${YEAR}_${ST}_${LEAD}.csv" ] || DATA_MISSING=1
         done

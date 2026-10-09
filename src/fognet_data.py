@@ -57,12 +57,21 @@ def read_targets(data_dir, keys, lead):
                          dtype={'InputDate': str, 'Date': str, 'Station': str})
         df['Key'] = k
         frames.append(df)
-    return pd.concat(frames, ignore_index=True)
+    non_empty = [f for f in frames if len(f)]          # station-years without samples add no rows
+    return pd.concat(non_empty or frames[:1], ignore_index=True)
 
 
 def load_split(data_dir, keys, lead):
-    """(cube file groups, cube rows per key, label table) for one split."""
+    """(cube file groups, cube rows per key, label table) for one split.
+
+    Station-years without any sample (e.g. no observations archived) are left out.
+    """
     targets = read_targets(data_dir, keys, lead)
+    counts = targets['Key'].value_counts()
+    empty = [k for k in keys if counts.get(k, 0) == 0]
+    if empty:
+        print(f"Leaving out station-years without samples at lead {lead} h: {', '.join(empty)}")
+    keys = [k for k in keys if counts.get(k, 0) > 0]
     rows = [targets.loc[targets['Key'] == k, 'CubeRow'].to_numpy(dtype=np.int64) for k in keys]
     return cube_files(data_dir, keys), rows, targets
 

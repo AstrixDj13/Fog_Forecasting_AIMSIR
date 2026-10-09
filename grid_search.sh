@@ -67,8 +67,7 @@ echo "=========================================================="
 # --- Data must already exist ---
 for YEAR in $(seq $START_YEAR $END_YEAR); do
     for ST in ${STATIONS//,/ }; do
-        if [ ! -f "./data/ERA5_INPUT/ERA5_CUBE_${YEAR}_${ST}_PhG1.npy" ] || \
-           [ ! -f "./data/${LEAD_HOURS}HOURS/TARGET/target${YEAR}_${ST}_${LEAD_HOURS}.csv" ]; then
+        if [ ! -f "./data/${LEAD_HOURS}HOURS/TARGET/target${YEAR}_${ST}_${LEAD_HOURS}.csv" ]; then
             echo "ERROR: data for $YEAR / $ST missing. Run run_base_case.sh first to prepare the data."
             exit 1
         fi
