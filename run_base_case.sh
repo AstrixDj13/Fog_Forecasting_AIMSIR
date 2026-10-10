@@ -13,7 +13,7 @@ TEST_YEARS="2022"
 
 TARGET_MODE="C"
 # Fog label stations: one 32x32 patch centred on each, every year used for every station
-STATIONS="EICK,EIKN,EIWF"          # Cork, Knock, Waterford
+STATIONS="EICK,EIKN,EIDW"          # Cork, Knock, Dublin
 # Lead times: inputs at t are labelled with fog at t + lead (0 = diagnosis at the input time)
 LEADS="0 6 12 24"
 # Months of the label time to keep (Cork fog varies little through the year, Met Eireann)
@@ -22,6 +22,11 @@ MONTHS="all"
 HISTORY_HOURS="6,12"
 BATCH_SIZE=32
 EPOCHS=50
+# Hyperparameters: paper Table 2 (24 h) by default; set to the grid search's selected
+# setting (base_case_output/Grid_*/best_config.txt) to run the tuned configuration.
+LEARNING_RATE=0.0009
+WEIGHT_PENALTY=0.001
+DROPOUT=0.4
 # One training run per seed and lead time; results reported as mean +/- std over seeds.
 # With three stations each run takes roughly 1.5-2 h.
 SEEDS="1 2 3"
@@ -51,6 +56,9 @@ exec > >(tee -a "$RUN_DIR/pipeline.log") 2>&1
     echo "months:          $MONTHS"
     echo "batch_size:      $BATCH_SIZE"
     echo "epochs:          $EPOCHS"
+    echo "learning_rate:   $LEARNING_RATE"
+    echo "weight_penalty:  $WEIGHT_PENALTY"
+    echo "dropout:         $DROPOUT"
     echo "seeds:           $SEEDS"
 } > "$RUN_DIR/run_config.txt"
 git diff > "$RUN_DIR/uncommitted.diff" 2>/dev/null || true
@@ -115,6 +123,9 @@ for LEAD in $LEADS; do
             --test_years "$TEST_YEARS" \
             --batch_size $BATCH_SIZE \
             --epochs $EPOCHS \
+            --learning_rate $LEARNING_RATE \
+            --weight_penalty $WEIGHT_PENALTY \
+            --dropout $DROPOUT \
             --seed $SEED \
             --force
         SEED_DIRS="$SEED_DIRS $LEAD_DIR/seed_${SEED}"

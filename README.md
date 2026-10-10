@@ -19,7 +19,7 @@ This work builds on the original FogNet architecture:
 
 ## Data
 
-Inputs come from the ERA5 N320 Zarr store (`aifs-ea-an-oper-0001-mars-n320-1979-2023-6h-v8.zarr`) on S3. Each sample is an (input time, station) pair: a 32×32 patch of 3.4° × 5.6° (about 384 km, the paper's domain size) centred on the station, filled from the nearest ERA5 cells (great-circle distance, independent of the longitude convention; the matched corners are saved in `data/ERA5_INPUT/patch_<station>.json`). Stations are set with `--stations` (default in `run_base_case.sh`: Cork EICK, Knock EIKN, Waterford EIWF); every year is used for every station.
+Inputs come from the ERA5 N320 Zarr store (`aifs-ea-an-oper-0001-mars-n320-1979-2023-6h-v8.zarr`) on S3. Each sample is an (input time, station) pair: a 32×32 patch of 3.4° × 5.6° (about 384 km, the paper's domain size) centred on the station, filled from the nearest ERA5 cells (great-circle distance, independent of the longitude convention; the matched corners are saved in `data/ERA5_INPUT/patch_<station>.json`). Stations are set with `--stations` (default: Cork EICK, Knock EIKN, Dublin EIDW); every year is used for every station.
 
 `prepare_base_case_data.py` builds the paper's five physics-based predictor groups (Table 1 and Section 2.2 of Kamangir et al., 2021) from 26 ERA5 variables (`PHYSICAL_GROUPS`):
 
@@ -70,16 +70,16 @@ Years, target mode, station, lead time, input history, batch size, epochs and se
 
     bash grid_search.sh
 
-Stage 1 trains one run per L2 / dropout setting within the paper's Table 2 ranges and ranks them by best validation loss (`grid_summary.csv`); stage 2 trains the best setting with every seed; stage 3 adds the seed summary and reference forecasts. Everything goes to `base_case_output/Grid_<YYYYMMDD_HHMMSS>/`. Each training run also writes `training_history.csv` and `run_summary.json`.
+Stage 0 prepares any missing data. Stage 1 trains every L2 / dropout setting within the paper's Table 2 ranges, plus a no-regularisation diagnostic, with two seeds each; settings are ranked by mean best validation loss (the paper's criterion) with validation HSS alongside (`grid_summary.csv`), and only settings within the paper's ranges can be selected (`best_config.txt`). Stage 2 trains the selected setting with every seed; stage 3 adds the seed summary and reference forecasts. To run the lead-time sweep with the selected setting, copy it into `LEARNING_RATE`, `WEIGHT_PENALTY` and `DROPOUT` in `run_base_case.sh` (default: the paper's values). Everything goes to `base_case_output/Grid_<YYYYMMDD_HHMMSS>/`. Each training run also writes `training_history.csv` and `run_summary.json`.
 
 Individual steps:
 
-    python prepare_base_case_data.py --start_year 2011 --end_year 2022 --target_mode C --stations EICK,EIKN,EIWF --lead_hours 0,6,12,24
+    python prepare_base_case_data.py --start_year 2011 --end_year 2022 --target_mode C --stations EICK,EIKN,EIDW --lead_hours 0,6,12,24
     python src/train.py --help
     python evaluate_only.py --run_dir base_case_output/Run_<timestamp>/seed_1
     python generate_xai_plots.py --run_dir base_case_output/Run_<timestamp>/seed_1
     python summarize_runs.py --runs base_case_output/Run_<timestamp>/lead_24h/seed_*
-    python reference_baselines.py --lead_hours 24 --stations EICK,EIKN,EIWF
+    python reference_baselines.py --lead_hours 24 --stations EICK,EIKN,EIDW
     python lead_summary.py --sweep_dir base_case_output/Run_<timestamp>
 
 `evaluate_only.py` and `generate_xai_plots.py` read the years, stations and lead time from the run's `run_summary.json`.
