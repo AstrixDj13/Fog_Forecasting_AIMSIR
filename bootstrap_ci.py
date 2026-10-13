@@ -1,0 +1,163 @@
+"""
+bootstrap_ci.py
+===============
+Confidence intervals for the skill of one lead-time run folder (lead_<L>h[_w<W>]/),
+from the saved per-sample predictions; nothing is retrained or re-thresholded.
+
+  FogNet               seed_*/predictions.csv, thresholds from seed_*/run_summary.json
+                       (score = mean HSS over seeds, as reported)
+  Logistic regression  reference_predictions.csv + reference_thresholds.json
+  Persistence          reference_predictions.csv (yes/no forecast)
+
+Each forecast is scored with the thresholds chosen on training data: one for all
+stations (global, paper) and one per station (per_station).
+
+Day-block bootstrap: the samples of one calendar day (label time, all stations) form a
+block, because fog and its forecasts are strongly correlated within a day. Days are
+resampled with replacement, and every forecast is scored on the same resampled days, so
+the differences (FogNet - Logistic regression, FogNet - Persistence) are paired.
+Persistence comparisons use the samples where the observation at the input time exists.
+
+Output: bootstrap_ci.csv in the run folder with the HSS on all samples, the 2.5-97.5 %
+bootstrap interval and, for differences, the fraction of resamples where FogNet is not
+better (difference <= 0).
+
+Usage:
+  python bootstrap_ci.py --lead_dir base_case_output/Run_<timestamp>/lead_24h_w0 [--n_boot 2000]
+"""
+import argparse
+import glob
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+KEY = ['split', 'Station', 'Date']
+
+
+def hss(c):
+    """HSS from counts (..., 4) = hits, misses, false alarms, correct rejections."""
+    a, m, f, d = np.moveaxis(np.asarray(c, dtype=float), -1, 0)
+    den = (a + m) * (m + d) + (a + f) * (f + d)
+    return np.where(den > 0, 2 * (a * d - f * m) / np.where(den > 0, den, 1), np.nan)
+
+
+def day_counts(day, n_days, obs_fog, pred_fog):
+    """Contingency counts per day: (n_days, 4)."""
+    cells = [obs_fog & pred_fog, obs_fog & ~pred_fog, ~obs_fog & pred_fog, ~obs_fog & ~pred_fog]
+    return np.stack([np.bincount(day, weights=c.astype(float), minlength=n_days) for c in cells], axis=1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--lead_dir", required=True)
+    parser.add_argument("--splits", default="validation,testing")
+    parser.add_argument("--n_boot", type=int, default=2000)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+
+    # FogNet seeds
+    seeds = []
+    for run in sorted(glob.glob(os.path.join(args.lead_dir, "seed_*"))):
+        pred, summ = os.path.join(run, "predictions.csv"), os.path.join(run, "run_summary.json")
+        if not (os.path.exists(pred) and os.path.exists(summ)):
+            print(f"Skipping {run}: predictions.csv or run_summary.json missing")
+            continue
+        with open(summ) as fh:
+            s = json.load(fh)
+        seeds.append((os.path.basename(run), pd.read_csv(pred, dtype={'Station': str, 'Date': str}), s))
+    if not seeds:
+        raise SystemExit(f"No FogNet predictions in {args.lead_dir}/seed_*")
+    ref_path = os.path.join(args.lead_dir, "reference_predictions.csv")
+    ref, ref_thr = None, {}
+    if os.path.exists(ref_path):
+        ref = pd.read_csv(ref_path, dtype={'Station': str, 'Date': str})
+        with open(os.path.join(args.lead_dir, "reference_thresholds.json")) as fh:
+            ref_thr = json.load(fh)
+    else:
+        print(f"No {ref_path}: FogNet intervals only")
+
+    rng = np.random.default_rng(args.seed)
+    rows = []
+    for split in [s.strip() for s in args.splits.split(",") if s.strip()]:
+        base = seeds[0][1][seeds[0][1].split == split][KEY + ['VIS_Cat']].reset_index(drop=True)
+        if base.empty:
+            continue
+        station = base['Station'].to_numpy()
+        obs_fog = base['VIS_Cat'].to_numpy() == 0
+
+        def aligned(df, col):
+            """Column of df in the order of base (matched on split, station, label time)."""
+            m = base[KEY].merge(df[df.split == split][KEY + [col]], on=KEY, how='left', validate='one_to_one')
+            return m[col].to_numpy(dtype=float)
+
+        def decide(p_nonfog, thr_global, thr_station):
+            """Predicted fog under both threshold rules: P(non-fog) <= threshold."""
+            per_st = np.array([thr_station.get(st, thr_global) for st in station], dtype=float)
+            return {'global': p_nonfog <= thr_global, 'per_station': p_nonfog <= per_st}
+
+        fognet = [decide(aligned(df, 'P_nonfog'), s['threshold'], s.get('station_thresholds', {})) for _, df, s in seeds]
+        lr = pers = None
+        if ref is not None and 'LR_P_nonfog' in ref:
+            t = ref_thr['Logistic regression']
+            lr = decide(aligned(ref, 'LR_P_nonfog'), t['global'], t['per_station'])
+        pers_avail = np.zeros(len(base), bool)
+        if ref is not None and 'Persistence_P_nonfog' in ref:
+            p = aligned(ref, 'Persistence_P_nonfog')
+            pers_avail = ~np.isnan(p)
+            pers = p == 0
+
+        for st_name in ['all'] + sorted(set(station)):
+            in_st = np.ones(len(base), bool) if st_name == 'all' else station == st_name
+            days = pd.to_datetime(base["Date"][in_st], format="%Y%m%d%H").dt.normalize()
+            day_codes, day_index = np.unique(days.to_numpy(), return_inverse=True)
+            n_days = len(day_codes)
+            idx = rng.integers(0, n_days, size=(args.n_boot, n_days))
+            W = np.zeros((args.n_boot, n_days))
+            np.add.at(W, (np.repeat(np.arange(args.n_boot), n_days), idx.ravel()), 1.0)
+
+            def scores(pred, mask=None):
+                """(HSS on all samples, HSS per resample) for a decision array over base."""
+                sel = in_st if mask is None else in_st & mask
+                keep = sel[in_st]
+                c = day_counts(day_index[keep], n_days, obs_fog[sel], pred[sel])
+                return float(hss(c.sum(0))), hss(W @ c)
+
+            def add(mode, quantity, point, boot, mask=None, diff=False):
+                sel = in_st if mask is None else in_st & mask
+                lo, hi = np.nanpercentile(boot, [2.5, 97.5])
+                rows.append({'split': split, 'station': st_name, 'thresholds': mode, 'quantity': quantity,
+                             'HSS': point, 'ci_low': lo, 'ci_high': hi,
+                             'p_not_better': float(np.mean(boot[~np.isnan(boot)] <= 0)) if diff else np.nan,
+                             'samples': int(sel.sum()), 'fog': int(obs_fog[sel].sum()), 'days': n_days,
+                             'seeds': len(seeds)})
+
+            for mode in ['global', 'per_station']:
+                fn = [scores(d[mode]) for d in fognet]
+                fn_point, fn_boot = np.mean([f[0] for f in fn]), np.nanmean([f[1] for f in fn], axis=0)
+                add(mode, 'FogNet', fn_point, fn_boot)
+                if lr is not None:
+                    lr_point, lr_boot = scores(lr[mode])
+                    add(mode, 'Logistic regression', lr_point, lr_boot)
+                    add(mode, 'FogNet - Logistic regression', fn_point - lr_point, fn_boot - lr_boot, diff=True)
+                if pers is not None and pers_avail[in_st].any():
+                    fp = [scores(d[mode], pers_avail) for d in fognet]
+                    fp_point, fp_boot = np.mean([f[0] for f in fp]), np.nanmean([f[1] for f in fp], axis=0)
+                    p_point, p_boot = scores(pers, pers_avail)
+                    if mode == 'global':
+                        add('fixed', 'Persistence', p_point, p_boot, pers_avail)
+                    add(mode, 'FogNet - Persistence', fp_point - p_point, fp_boot - p_boot, pers_avail, diff=True)
+
+    df = pd.DataFrame(rows)
+    out = os.path.join(args.lead_dir, "bootstrap_ci.csv")
+    df.to_csv(out, index=False)
+    print(f"\nDay-block bootstrap ({args.n_boot} resamples, {len(seeds)} FogNet seeds): HSS [2.5 %, 97.5 %]\n")
+    for r in df[df.station == 'all'].itertuples():
+        extra = f"   P(diff <= 0) = {r.p_not_better:.3f}" if r.p_not_better == r.p_not_better else ""
+        print(f"  {r.split:<11}{r.thresholds:<12}{r.quantity:<30}{r.HSS:>7.3f}  [{r.ci_low:.3f}, {r.ci_high:.3f}]{extra}")
+    print(f"\nSaved {out}")
+
+
+if __name__ == "__main__":
+    main()

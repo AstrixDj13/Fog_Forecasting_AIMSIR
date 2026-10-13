@@ -55,7 +55,7 @@ def main():
         run = json.load(fh)
     station = args.station or run['stations'][0]
     key = f"{run['test_years'][0]}_{station}"
-    files, rows, targets_df = load_split(run.get('data_dir', './data/'), [key], run['lead_hours'])
+    files, rows, targets_df = load_split(run.get('data_dir', './data/'), [key], run['lead_hours'], run.get('label_tag', ''))
     targets = targets_df['VIS_Cat'].values
     fog_indices = np.where(targets == 0)[0]
     if len(fog_indices) == 0:

@@ -4,7 +4,7 @@ the reference forecasts so that all of them use exactly the same samples and tra
 
 prepare_base_case_data.py writes, per station-year key "{year}_{station}":
     data/ERA5_INPUT/ERA5_CUBE_{key}_PhG{1..5}.npy        array (T, H, W, D), uncompressed
-    data/{lead}HOURS/TARGET/target{key}_{lead}.csv       one row per sample:
+    data/{lead}HOURS{tag}/TARGET/target{key}_{lead}.csv  one row per sample (tag '' or e.g. '_W3'):
         InputDate, Date (label time), Station, CubeRow, VIS, VIS_Cat (0 = fog, 1 = non-fog)
 Cubes are shared by all lead times; each label file selects its cube rows (CubeRow).
 All groups are 32 x 32; FogNet resamples PhG5 (sea surface) to 384 x 384 itself.
@@ -40,8 +40,9 @@ def cube_dir(data_dir):
     return os.path.join(data_dir, "ERA5_INPUT")
 
 
-def target_dir(data_dir, lead):
-    return os.path.join(data_dir, f"{lead}HOURS", "TARGET")
+def target_dir(data_dir, lead, label_tag=""):
+    """Label folder; label_tag selects the label set ('' exact time, '_W3' fog within +/-3 h)."""
+    return os.path.join(data_dir, f"{lead}HOURS{label_tag}", "TARGET")
 
 
 def cube_files(data_dir, keys):
@@ -49,11 +50,11 @@ def cube_files(data_dir, keys):
     return [[os.path.join(cube_dir(data_dir), CUBE_TEMPLATE.format(key=k, group=g)) for k in keys] for g in GROUPS]
 
 
-def read_targets(data_dir, keys, lead):
+def read_targets(data_dir, keys, lead, label_tag=""):
     """Label tables for the given keys, concatenated in key order (the sample order)."""
     frames = []
     for k in keys:
-        df = pd.read_csv(os.path.join(target_dir(data_dir, lead), TARGET_TEMPLATE.format(key=k, lead=lead)),
+        df = pd.read_csv(os.path.join(target_dir(data_dir, lead, label_tag), TARGET_TEMPLATE.format(key=k, lead=lead)),
                          dtype={'InputDate': str, 'Date': str, 'Station': str})
         df['Key'] = k
         frames.append(df)
@@ -61,12 +62,12 @@ def read_targets(data_dir, keys, lead):
     return pd.concat(non_empty or frames[:1], ignore_index=True)
 
 
-def load_split(data_dir, keys, lead):
+def load_split(data_dir, keys, lead, label_tag=""):
     """(cube file groups, cube rows per key, label table) for one split.
 
     Station-years without any sample (e.g. no observations archived) are left out.
     """
-    targets = read_targets(data_dir, keys, lead)
+    targets = read_targets(data_dir, keys, lead, label_tag)
     counts = targets['Key'].value_counts()
     empty = [k for k in keys if counts.get(k, 0) == 0]
     if empty:

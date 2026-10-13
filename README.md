@@ -19,7 +19,7 @@ This work builds on the original FogNet architecture:
 
 ## Data
 
-Inputs come from the ERA5 N320 Zarr store (`aifs-ea-an-oper-0001-mars-n320-1979-2023-6h-v8.zarr`) on S3. Each sample is an (input time, station) pair: a 32×32 patch of 3.4° × 5.6° (about 384 km, the paper's domain size) centred on the station, filled from the nearest ERA5 cells (great-circle distance, independent of the longitude convention; the matched corners are saved in `data/ERA5_INPUT/patch_<station>.json`). Stations are set with `--stations` (default: Cork EICK, Knock EIKN, Dublin EIDW); every year is used for every station.
+Inputs come from the ERA5 N320 Zarr store (`aifs-ea-an-oper-0001-mars-n320-1979-2023-6h-v8.zarr`) on S3. Each sample is an (input time, station) pair: a 32×32 patch of 3.4° × 5.6° (about 384 km, the paper's domain size) centred on the station, filled from the nearest ERA5 cells (great-circle distance, independent of the longitude convention; the matched corners are saved in `data/ERA5_INPUT/patch_<station>.json`). Stations are set with `--stations`; the run scripts use Cork (EICK) and Knock (EIKN), the stations with the most reliable fog records, and every year is used for every station.
 
 `prepare_base_case_data.py` builds the paper's five physics-based predictor groups (Table 1 and Section 2.2 of Kamangir et al., 2021) from 26 ERA5 variables (`PHYSICAL_GROUPS`):
 
@@ -45,6 +45,8 @@ Fog labels (`--target_mode`):
 - **B** — low cloud cover and T − Td spread (falls back to A if `lcc` is absent)
 - **C** — METAR reports of each patch's station from the Iowa State Mesonet API: fog if visibility < 1000 m with an FG/BR weather code and wind < 15 kt; times with no report are dropped (airports that close at night therefore have fewer samples)
 
+**Fog label window** (mode C, `--fog_window_hours`). With 0 (default, as in the paper) a label time is fog if a fog report lies within ±30 min of it. With e.g. 3, it is fog if any report within ±3 h is fog, which captures fog events between the 6-hourly label times. Each window has its own label folders (`<lead>HOURS_W3/`); the input cubes are shared and reused, so a new window only downloads labels.
+
 All months are used by default, since fog at Cork varies little through the year (Met Éireann); `--months` can restrict the label months.
 
 Labels follow the FogNet convention: 0 = fog, 1 = non-fog.
@@ -58,13 +60,13 @@ The whole pipeline runs from:
     bash run_base_case.sh
 
 1. **Data preparation** — station-years whose cubes and labels already exist are skipped; use `--overwrite` (or delete `./data/`) to rebuild.
-2. **Training** — for every lead time in `LEADS`, one run per seed in `SEEDS` (default `1 2 3`), each in `lead_<L>h/seed_<N>/` with its model, normalisation statistics, skill reports (pooled and per station, `station_scores.csv`), confusion matrices, saliency map, `training_history.csv` and `run_summary.json`.
-3. **Summary and reference forecasts per lead time** — `summarize_runs.py` writes mean ± std over the seeds (`seed_summary.csv`, per station in `seed_summary_stations.csv`); `reference_baselines.py` scores climatology, persistence (not at lead 0) and a logistic regression on the same samples, pooled and per station (`reference_baselines.csv`).
-4. **Skill against lead time** — `lead_summary.py` collects all lead times into `lead_summary.csv` and `hss_vs_lead.png`.
+2. **Training** — for every fog label window in `FOG_WINDOWS` (default `0 3`) and lead time in `LEADS`, one run per seed in `SEEDS` (default `1 2 3`), each in `lead_<L>h_w<W>/seed_<N>/` with its model, normalisation statistics, skill reports, pooled and per-station scores under both threshold rules (`station_scores.csv`), per-sample probabilities (`predictions.csv`), confusion matrices, saliency map, `training_history.csv` and `run_summary.json`.
+3. **Summary, reference forecasts and confidence intervals** — `summarize_runs.py` writes mean ± std over the seeds (`seed_summary.csv`; pooled and per station, both threshold rules, in `seed_summary_stations.csv`); `reference_baselines.py` scores climatology, persistence (not at lead 0) and a logistic regression on the same samples (`reference_baselines.csv`, per-sample predictions in `reference_predictions.csv`); `bootstrap_ci.py` gives day-block bootstrap intervals for the HSS and for FogNet's margin over logistic regression and persistence (`bootstrap_ci.csv`).
+4. **Skill against lead time** — `lead_summary.py` collects all lead times and windows into `lead_summary.csv`, `hss_vs_lead_w<W>.png` and `hss_vs_lead_windows.png`.
 
 Everything a pipeline run produces is saved in its own folder, `base_case_output/Run_<YYYYMMDD_HHMMSS>/`, together with `pipeline.log` (the full console output), `run_config.txt` (settings, git commit, start and finish times) and `uncommitted.diff` (any code changes not yet committed).
 
-Years, target mode, station, lead time, input history, batch size, epochs and seeds are set at the top of the script. All skill scores use the HSS-optimal threshold chosen on the training years, applied unchanged to validation and test (paper Section 3.1).
+Years, target mode, station, lead time, input history, batch size, epochs and seeds are set at the top of the script. All skill scores use the HSS-optimal threshold chosen on the training years, applied unchanged to validation and test (paper Section 3.1). Because fog frequency and forecast calibration differ between stations, scores are also given with one threshold per station, each chosen on that station's training samples (`thresholds = per_station`); the single threshold (`global`) is the paper's rule.
 
 **Hyperparameter search** (paper Section 2.4.6), after the data has been prepared once:
 
@@ -74,15 +76,16 @@ Stage 0 prepares any missing data. Stage 1 trains every L2 / dropout setting wit
 
 Individual steps:
 
-    python prepare_base_case_data.py --start_year 2011 --end_year 2022 --target_mode C --stations EICK,EIKN,EIDW --lead_hours 0,6,12,24
+    python prepare_base_case_data.py --start_year 2011 --end_year 2022 --target_mode C --stations EICK,EIKN --lead_hours 0,6,12,24 [--fog_window_hours 3]
     python src/train.py --help
     python evaluate_only.py --run_dir base_case_output/Run_<timestamp>/seed_1
     python generate_xai_plots.py --run_dir base_case_output/Run_<timestamp>/seed_1
-    python summarize_runs.py --runs base_case_output/Run_<timestamp>/lead_24h/seed_*
-    python reference_baselines.py --lead_hours 24 --stations EICK,EIKN,EIDW
+    python summarize_runs.py --runs base_case_output/Run_<timestamp>/lead_24h_w0/seed_*
+    python reference_baselines.py --lead_hours 24 --stations EICK,EIKN [--label_tag _W3]
+    python bootstrap_ci.py --lead_dir base_case_output/Run_<timestamp>/lead_24h_w0
     python lead_summary.py --sweep_dir base_case_output/Run_<timestamp>
 
-`evaluate_only.py` and `generate_xai_plots.py` read the years, stations and lead time from the run's `run_summary.json`.
+`evaluate_only.py` and `generate_xai_plots.py` read the years, stations, lead time and label set from the run's `run_summary.json`. `src/train.py --label_tag _W3` trains on the ±3 h labels.
 
 ## Output data layout
 
@@ -93,6 +96,7 @@ Individual steps:
     │   └── patch_EICK.json                  patch centre, matched corners, match distances
     ├── 0HOURS/TARGET/target2019_EICK_0.csv  labels per lead time
     ├── 24HOURS/TARGET/target2019_EICK_24.csv
+    ├── 24HOURS_W3/TARGET/target2019_EICK_24.csv   labels with the +/-3 h fog window
     └── METAR/                               cached METAR downloads
 
 Cubes are uncompressed `.npy` files, which training, evaluation and XAI memory-map directly (about 0.6 GB per station-year).

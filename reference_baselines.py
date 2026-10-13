@@ -12,14 +12,21 @@ the training samples and applied unchanged to validation and test (paper Section
                        grid point at the centre of each station patch, standardised on
                        the training samples
 
-Scores are reported pooled over stations and per station.
+Scores are reported pooled over stations and per station. Logistic regression is scored
+with one training threshold for all stations (thresholds = global, as in the paper) and
+with one training threshold per station (thresholds = per_station); persistence is a
+yes/no forecast and needs no threshold (thresholds = fixed).
+
+Besides the score table (--out), the per-sample predictions and the thresholds are saved
+next to it (reference_predictions.csv, reference_thresholds.json) for bootstrap_ci.py.
 
 Usage:
-  python reference_baselines.py --lead_hours 24 --stations EICK,EIKN,EIWF \\
+  python reference_baselines.py --lead_hours 24 --stations EICK,EIKN [--label_tag _W3] \\
       --train_years 2011,... --val_years 2018,2020 --test_years 2022 --out reference_baselines.csv
 """
 import argparse
 import glob
+import json
 import os
 import sys
 
@@ -31,7 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src
 import cnn_evaluate                                                  # noqa: E402
 from fognet_data import load_split, load_cube, sample_keys, target_dir  # noqa: E402
 
-SPLITS = ('training', 'validation', 'testing')
+SPLITS = cnn_evaluate.SPLIT_NAMES
 
 
 def as_probs(p_nonfog):
@@ -57,63 +64,62 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data_dir", default="./data")
     parser.add_argument("--lead_hours", type=int, default=24)
-    parser.add_argument("--stations", default="EICK")
+    parser.add_argument("--label_tag", default="",
+                        help="Label set: '' = fog at the label time, '_W3' = fog within +/-3 h (folder <lead>HOURS<tag>)")
+    parser.add_argument("--stations", default="EICK,EIKN")
     parser.add_argument("--train_years", default="2011,2012,2013,2014,2015,2016,2017,2019,2021")
     parser.add_argument("--val_years", default="2018,2020")
     parser.add_argument("--test_years", default="2022")
     parser.add_argument("--out", default="base_case_output/reference_baselines.csv")
     args = parser.parse_args()
 
-    lead = args.lead_hours
+    lead, tag = args.lead_hours, args.label_tag
     stations = [s.strip().upper() for s in args.stations.split(",") if s.strip()]
     years = {'training': args.train_years.split(","), 'validation': args.val_years.split(","),
              'testing': args.test_years.split(",")}
-    data = {s: load_split(args.data_dir, sample_keys(years[s], stations), lead) for s in SPLITS}
-    labels = {s: data[s][2]['VIS_Cat'].to_numpy(dtype=int) for s in SPLITS}
-    station_of = {s: data[s][2]['Station'].to_numpy() for s in SPLITS}
+    data = {s: load_split(args.data_dir, sample_keys(years[s], stations), lead, tag) for s in SPLITS}
+    tables = {s: data[s][2] for s in SPLITS}
+    labels = {s: tables[s]['VIS_Cat'].to_numpy(dtype=int) for s in SPLITS}
+    station_of = {s: tables[s]['Station'].to_numpy() for s in SPLITS}
+    predictions = {s: tables[s][['Station', 'InputDate', 'Date', 'VIS_Cat']].assign(split=s) for s in SPLITS}
+    thresholds = {}
 
     rows = []
 
-    def record(method, threshold, scores_by_split, probs_or_none, note):
-        """Pooled scores, plus per-station scores at the same threshold."""
-        for s in SPLITS:
-            rows.append({'method': method, 'split': s, 'station': 'all', 'threshold': threshold, 'note': note,
-                         'samples': len(labels[s]), 'fog': int((labels[s] == 0).sum()),
-                         **dict(zip(cnn_evaluate.REPORT_LABELS, scores_by_split[s]))})
-            if probs_or_none is None:
-                continue
-            y, p, mask_all = probs_or_none[s]
-            for st in stations:
-                sel = (station_of[s] == st) & mask_all
-                if sel.sum() == 0:
-                    continue
-                sc = cnn_evaluate.test_eval(y[sel], p[sel], threshold)
-                rows.append({'method': method, 'split': s, 'station': st, 'threshold': threshold, 'note': note,
-                             'samples': int(sel.sum()), 'fog': int((y[sel] == 0).sum()),
-                             **dict(zip(cnn_evaluate.REPORT_LABELS, sc))})
+    def add_row(method, mode, split, station, threshold, scores, sel, note):
+        rows.append({'method': method, 'thresholds': mode, 'split': split, 'station': station, 'threshold': threshold,
+                     'note': note, 'samples': int(sel.sum()), 'fog': int((labels[split][sel] == 0).sum()),
+                     **dict(zip(cnn_evaluate.REPORT_LABELS, [float(v) for v in scores]))})
 
     # Climatology: constant forecast of the training fog rate
     fog_rate = float(np.mean(labels['training'] == 0))
     probs = {s: as_probs(np.full(len(labels[s]), 1.0 - fog_rate)) for s in SPLITS}
     thr, scores = cnn_evaluate.evaluate_with_training_threshold(*[(labels[s], probs[s]) for s in SPLITS])
-    record('Climatology', thr, dict(zip(SPLITS, scores)), None, f"constant P(fog) = {fog_rate:.3f}")
+    for s, sc in zip(SPLITS, scores):
+        add_row('Climatology', 'global', s, 'all', thr, sc, np.ones(len(labels[s]), bool),
+                f"constant P(fog) = {fog_rate:.3f}")
+    thresholds['Climatology'] = {'global': float(thr), 'fog_rate': fog_rate}
 
-    # Persistence: fog observed at the input time (label time of the lead-0 sample at that time)
+    # Persistence: fog observed at the input time (label time of a sample at that time)
     if lead > 0:
         observed = {}
-        for path in glob.glob(os.path.join(target_dir(args.data_dir, lead), f"target*_{lead}.csv")):
+        for path in glob.glob(os.path.join(target_dir(args.data_dir, lead, tag), f"target*_{lead}.csv")):
             t = pd.read_csv(path, dtype={'Date': str, 'Station': str})
             observed.update(zip(zip(t['Station'], t['Date']), t['VIS_Cat'].astype(int)))
-        pers, pers_probs = {}, {}
+        note = "fog at t -> fog at t + lead"
         for s in SPLITS:
-            t = data[s][2]
-            obs_now = pd.Series([observed.get(k) for k in zip(t['Station'], t['InputDate'])], dtype=float)
-            keep = obs_now.notna().to_numpy()
-            p = as_probs(np.nan_to_num(obs_now.to_numpy(), nan=1.0))
-            pers[s] = cnn_evaluate.test_eval(labels[s][keep], p[keep], 0.5)
-            pers_probs[s] = (labels[s], p, keep)
+            t = tables[s]
+            obs_now = pd.Series([observed.get(k) for k in zip(t['Station'], t['InputDate'])], dtype=float).to_numpy()
+            keep = ~np.isnan(obs_now)
+            predictions[s]['Persistence_P_nonfog'] = obs_now
+            p = as_probs(np.nan_to_num(obs_now, nan=1.0))
+            add_row('Persistence', 'fixed', s, 'all', 0.5, cnn_evaluate.test_eval(labels[s][keep], p[keep], 0.5), keep, note)
+            for st in stations:
+                sel = (station_of[s] == st) & keep
+                if sel.any():
+                    add_row('Persistence', 'fixed', s, st, 0.5, cnn_evaluate.test_eval(labels[s][sel], p[sel], 0.5), sel, note)
             print(f"Persistence {s}: observation at input time available for {keep.sum()}/{len(keep)} samples")
-        record('Persistence', 0.5, pers, pers_probs, "fog at t -> fog at t + lead")
+        thresholds['Persistence'] = {'fixed': 0.5}
     else:
         print("Persistence: not defined at lead 0 (it would be the label itself); skipped")
 
@@ -128,20 +134,28 @@ def main():
     model.fit((X['training'] - mean) / std, labels['training'])
     # predict_proba columns follow model.classes_ = [0 (fog), 1 (non-fog)]
     probs = {s: model.predict_proba((X[s] - mean) / std) for s in SPLITS}
-    thr, scores = cnn_evaluate.evaluate_with_training_threshold(*[(labels[s], probs[s]) for s in SPLITS])
-    record('Logistic regression', thr, dict(zip(SPLITS, scores)),
-           {s: (labels[s], probs[s], np.ones(len(labels[s]), bool)) for s in SPLITS},
-           f"{X['training'].shape[1]} predictors at the patch centre")
+    lr_rows, g_thr, s_thr = cnn_evaluate.station_score_table({s: (labels[s], probs[s], station_of[s]) for s in SPLITS})
+    note = f"{X['training'].shape[1]} predictors at the patch centre"
+    rows += [{'method': 'Logistic regression', 'note': note, **r} for r in lr_rows]
+    for s in SPLITS:
+        predictions[s]['LR_P_nonfog'] = probs[s][:, 1]
+    thresholds['Logistic regression'] = {'global': float(g_thr), 'per_station': {k: float(v) for k, v in s_thr.items()}}
 
     df = pd.DataFrame(rows)
-    print(f"\nReference forecasts ({lead} h lead, threshold chosen on training data)\n")
-    print(f"{'Method':<21}{'Split':<12}{'Station':<9}{'HSS':>8}{'PSS':>8}{'POD':>8}{'FAR':>8}{'fog':>7}")
+    print(f"\nReference forecasts ({lead} h lead{', labels ' + tag if tag else ''}, thresholds chosen on training data)\n")
+    print(f"{'Method':<21}{'Thresholds':<13}{'Split':<12}{'Station':<9}{'HSS':>8}{'PSS':>8}{'POD':>8}{'FAR':>8}{'fog':>7}")
     for _, r in df.iterrows():
-        print(f"{r['method']:<21}{r['split']:<12}{r['station']:<9}{r['HSS']:>8.3f}{r['PSS']:>8.3f}"
+        print(f"{r['method']:<21}{r['thresholds']:<13}{r['split']:<12}{r['station']:<9}{r['HSS']:>8.3f}{r['PSS']:>8.3f}"
               f"{r['POD']:>8.3f}{r['FAR']:>8.3f}{r['fog']:>7}")
-    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    out_dir = os.path.dirname(args.out) or "."
+    os.makedirs(out_dir, exist_ok=True)
     df.to_csv(args.out, index=False)
-    print(f"\nSaved {args.out}")
+    pred_path = os.path.join(out_dir, "reference_predictions.csv")
+    pd.concat([predictions[s] for s in SPLITS], ignore_index=True).to_csv(pred_path, index=False)
+    thr_path = os.path.join(out_dir, "reference_thresholds.json")
+    with open(thr_path, "w") as fh:
+        json.dump({'lead_hours': lead, 'label_tag': tag, 'stations': stations, **thresholds}, fh, indent=2)
+    print(f"\nSaved {args.out}, {pred_path} and {thr_path}")
 
 
 if __name__ == "__main__":

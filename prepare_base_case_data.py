@@ -22,7 +22,7 @@ TARGET_MODE controls how fog labels are derived:
 
 Usage:
   python prepare_base_case_data.py --start_year 2011 --end_year 2022 --target_mode C \
-      --stations EICK,EIKN,EIWF --lead_hours 0,6,12,24
+      --stations EICK,EIKN --lead_hours 0,6,12,24
 """
 
 import os
@@ -87,6 +87,10 @@ parser.add_argument(
 parser.add_argument(
     "--fog_threshold_spread", type=float, default=2.5,
     help="T-Td spread threshold in Kelvin for fog (mode A). Default=2.5 K")
+parser.add_argument(
+    "--fog_window_hours", type=float, default=0,
+    help="Mode C: a label time is fog if a fog report occurs within +/- this many hours of it. "
+         "0 = within +/-30 min (exact time, as in the paper). Labels go to <lead>HOURS_W<h>/; cubes are shared. Default=0")
 parser.add_argument("--overwrite", action="store_true",
     help="Rebuild station-years whose cubes and labels already exist")
 args = parser.parse_args()
@@ -96,8 +100,14 @@ DATA_DIR = "./data"
 CUBE_DIR = os.path.join(DATA_DIR, "ERA5_INPUT")
 os.makedirs(CUBE_DIR, exist_ok=True)
 
+if args.fog_window_hours > 0 and args.target_mode != "C":
+    raise SystemExit("--fog_window_hours applies to METAR labels (mode C) only")
+# Label sets are kept apart by a tag: '' for the exact-time label, '_W3' for a +/-3 h window
+LABEL_TAG = "" if args.fog_window_hours == 0 else f"_W{args.fog_window_hours:g}"
+WINDOW_MINUTES = max(30.0, 60.0 * args.fog_window_hours)
+
 def target_dir(lead):
-    return os.path.join(DATA_DIR, f"{lead}HOURS", "TARGET")
+    return os.path.join(DATA_DIR, f"{lead}HOURS{LABEL_TAG}", "TARGET")
 
 stations = [s.strip().upper() for s in args.stations.split(",") if s.strip()]
 unknown = [s for s in stations if s not in STATIONS]
@@ -118,6 +128,7 @@ if args.target_mode in ("A", "B") and 0 in leads:
 print(f"Target labeling mode: {args.target_mode}")
 print(f"Stations: {', '.join(stations)}")
 print(f"Lead times: {', '.join(f'{l} h' for l in leads)}")
+print(f"Fog label window: +/-{WINDOW_MINUTES / 60:g} h around each label time (label folders <lead>HOURS{LABEL_TAG})")
 print(f"Months kept (label time): {'all' if months is None else sorted(months)}")
 print(f"Input times: {', '.join('t' if o == 0 else f't{o:+d} h' for o in offsets_hours)}")
 
@@ -443,7 +454,7 @@ def _download_metar(params, cache_name, attempts=6, first_wait_s=30):
         time.sleep(wait)
 
 
-def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
+def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt, window_minutes=30):
     # station_ids_str: one station ID (or a comma-separated list, fog if any reports fog)
     """
     Fog labels from METAR reports (Iowa State Mesonet API) at each time in ds_slice.
@@ -462,7 +473,7 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
     print(f"  [Mode C] Fetching METAR data for stations: {stations}")
 
     times = pd.to_datetime(ds_slice['dates'].values)
-    start_dt = min(times) - timedelta(hours=1)
+    start_dt = min(times) - timedelta(minutes=window_minutes + 30)
     end_dt   = max(times) + timedelta(days=1)
 
     params = {
@@ -495,7 +506,7 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt):
 
     fog_labels, vis_values, n_wind_vetoed = [], [], 0
     for t in times:
-        window = obs.loc[t - timedelta(minutes=30):t + timedelta(minutes=30)]
+        window = obs.loc[t - timedelta(minutes=window_minutes):t + timedelta(minutes=window_minutes)]
         if window.empty:
             fog_labels.append(-1)
             vis_values.append(np.nan)
@@ -580,7 +591,7 @@ if __name__ == "__main__":
             elif args.target_mode == "B":
                 labels = targets_mode_b(ds_label, indices, target_shape, args.fog_threshold_spread)
             else:
-                labels = targets_mode_c(ds_label, station, args.fog_threshold_vis, args.fog_max_wind_kt)
+                labels = targets_mode_c(ds_label, station, args.fog_threshold_vis, args.fog_max_wind_kt, WINDOW_MINUTES)
 
             # A station-year without any observation gets empty label files and no cubes
             if (labels['VIS_Cat'].values < 0).all():
@@ -589,13 +600,17 @@ if __name__ == "__main__":
                 print(f"  {key}: no observations at all; empty label files written, no cubes. Skipping.")
                 continue
 
-            # Input cubes (shared by all lead times): one row per input time
-            needed = np.unique(np.concatenate([input_idx + k for k in offset_steps]))
-            print(f"  Extracting and regridding features for {len(needed)} times...")
-            features = extract_features(ds.isel(time=needed), indices, target_shape)
-            rows_per_offset = [np.searchsorted(needed, input_idx + k) for k in offset_steps]
-            for group, var_names in PHYSICAL_GROUPS.items():
-                save_cube(features, rows_per_offset, key, group, var_names)
+            # Input cubes (shared by all lead times and label sets): one row per input time.
+            # Existing cubes are reused, so a new label set does not re-extract ERA5.
+            if not args.overwrite and all(map(os.path.exists, cube_paths(key))):
+                print(f"  Reusing existing input cubes for {key}")
+            else:
+                needed = np.unique(np.concatenate([input_idx + k for k in offset_steps]))
+                print(f"  Extracting and regridding features for {len(needed)} times...")
+                features = extract_features(ds.isel(time=needed), indices, target_shape)
+                rows_per_offset = [np.searchsorted(needed, input_idx + k) for k in offset_steps]
+                for group, var_names in PHYSICAL_GROUPS.items():
+                    save_cube(features, rows_per_offset, key, group, var_names)
 
             # Labels per lead time
             for lead in leads:

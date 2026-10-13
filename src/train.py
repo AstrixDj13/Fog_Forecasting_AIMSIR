@@ -111,6 +111,9 @@ parser.add_option(      "--val_years",
 parser.add_option(      "--test_years",
     help="Comma-delimited list of testing years [default = %default].",
     default="2018,2019,2020")
+parser.add_option(      "--label_tag",
+    help="Label set: '' = fog at the label time, '_W3' = fog within +/-3 h (folder <lead>HOURS<tag>) [default = %default].",
+    default="")
 parser.add_option(      "--stations",
     help="Comma-delimited station IDs; every year is used for every station [default = %default].",
     default="EICK")
@@ -269,9 +272,11 @@ if not os.path.exists(subdir_name):
     os.makedirs(subdir_name)
 
 # Samples of each split: cube files, the cube rows used at this lead time, and labels
-train_files, train_rows, train_targets = load_split(dataDir, trainKeys, horizon)
-val_files,   val_rows,   val_targets   = load_split(dataDir, valKeys, horizon)
-test_files,  test_rows,  test_targets  = load_split(dataDir, testKeys, horizon)
+labelTag = options.label_tag
+print("Label set: {}".format(labelTag or "exact time (+/-30 min)"))
+train_files, train_rows, train_targets = load_split(dataDir, trainKeys, horizon, labelTag)
+val_files,   val_rows,   val_targets   = load_split(dataDir, valKeys, horizon, labelTag)
+test_files,  test_rows,  test_targets  = load_split(dataDir, testKeys, horizon, labelTag)
 Training_targets   = train_targets['VIS_Cat'].to_numpy(dtype=np.int64)
 Validation_targets = val_targets['VIS_Cat'].to_numpy(dtype=np.int64)
 Testing_targets    = test_targets['VIS_Cat'].to_numpy(dtype=np.int64)
@@ -497,22 +502,30 @@ for split, _, _, scores in splits:
     print(f"{split.capitalize():<11}-> HSS: {fmt(scores[9])}, PSS: {fmt(scores[8])}, POD: {fmt(scores[4])}, FAR: {fmt(scores[6])}")
 print(f"Reports saved to: {subdir_name}")
 
-# --- Per-station scores (same threshold) ---
-station_rows = []
-for (split, ytrue, yprob, _), table in zip(splits, [train_targets, val_targets, test_targets]):
-    for st in stations:
-        sel = (table['Station'] == st).to_numpy()
-        if sel.sum() == 0:
-            continue
-        sc = cnn_evaluate.test_eval(ytrue[sel], yprob[sel], threshold)
-        station_rows.append({'split': split, 'station': st, 'samples': int(sel.sum()),
-                             'fog': int((ytrue[sel] == 0).sum()), **dict(zip(cnn_evaluate.REPORT_LABELS, sc))})
+# --- Per-station scores, and the pooled/per-station scores with one threshold per station ---
+tables = dict(zip(cnn_evaluate.SPLIT_NAMES, [train_targets, val_targets, test_targets]))
+station_rows, _, station_thresholds = cnn_evaluate.station_score_table(
+    {split: (ytrue, yprob, tables[split]['Station'].to_numpy()) for split, ytrue, yprob, _ in splits})
 station_scores = pandas.DataFrame(station_rows)
 station_scores.to_csv(os.path.join(subdir_name, 'station_scores.csv'), index=False)
-print("\nPer station (HSS):")
+print("\nPer station (HSS; global threshold | per-station thresholds "
+      + ", ".join(f"{st} {t:.3f}" for st, t in station_thresholds.items()) + "):")
 for split in ['validation', 'testing']:
     sub = station_scores[station_scores.split == split]
-    print(f"  {split.capitalize():<11}" + "  ".join(f"{r.station} {r.HSS:.3f} ({r.fog} fog)" for _, r in sub.iterrows()))
+    cells = []
+    for st in ['all'] + stations:
+        g = sub[(sub.station == st) & (sub.thresholds == 'global')]
+        ps = sub[(sub.station == st) & (sub.thresholds == 'per_station')]
+        if len(g):
+            cells.append(f"{st} {g.HSS.iloc[0]:.3f} | {ps.HSS.iloc[0]:.3f} ({g.fog.iloc[0]} fog)")
+    print(f"  {split.capitalize():<11}" + "   ".join(cells))
+
+# Per-sample predictions with their identity (used by bootstrap_ci.py)
+pandas.concat([pandas.DataFrame({'split': split, 'Station': tables[split]['Station'].to_numpy(),
+                                 'InputDate': tables[split]['InputDate'].to_numpy(),
+                                 'Date': tables[split]['Date'].to_numpy(), 'VIS_Cat': ytrue,
+                                 'P_fog': yprob[:, 0], 'P_nonfog': yprob[:, 1]})
+               for split, ytrue, yprob, _ in splits]).to_csv(os.path.join(subdir_name, 'predictions.csv'), index=False)
 
 # Machine-readable summary of this run (used by grid_summary.py)
 with open(os.path.join(subdir_name, 'run_summary.json'), 'w') as fh:
@@ -520,11 +533,11 @@ with open(os.path.join(subdir_name, 'run_summary.json'), 'w') as fh:
         'seed': seed, 'learning_rate': learningRate, 'weight_penalty': wd, 'dropout': dropout,
         'filters': filters, 'batch_size': batchSize, 'patience': patience,
         'best_val_loss': best_val_loss, 'best_epoch': best_epoch, 'epochs_run': len(train_losses),
-        'threshold': threshold,
-        'stations': stations, 'lead_hours': int(horizon),
+        'threshold': threshold, 'station_thresholds': {k: float(v) for k, v in station_thresholds.items()},
+        'stations': stations, 'lead_hours': int(horizon), 'label_tag': labelTag,
         'train_years': trainYears, 'val_years': valYears, 'test_years': testYears, 'data_dir': dataDir,
         'scores': {split: dict(zip(cnn_evaluate.REPORT_LABELS, [float(v) for v in scores]))
                    for split, _, _, scores in splits},
-        'station_scores': {f"{r['split']}/{r['station']}": {k: float(r[k]) for k in ('HSS', 'PSS', 'POD', 'FAR')}
+        'station_scores': {f"{r['thresholds']}/{r['split']}/{r['station']}": {k: float(r[k]) for k in ('HSS', 'PSS', 'POD', 'FAR')}
                            for _, r in station_scores.iterrows()},
     }, fh, indent=2)

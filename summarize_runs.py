@@ -71,24 +71,29 @@ def main():
     stats.to_csv(args.out)
     print(f"\nSaved {args.out} and {args.out.replace('.csv', '_per_run.csv')}")
 
-    # Per-station scores (written by train.py as station_scores.csv), averaged over runs
+    # Pooled and per-station scores under both threshold rules (train.py's station_scores.csv), over runs
     frames = [pd.read_csv(os.path.join(run, "station_scores.csv")).assign(run=os.path.basename(os.path.normpath(run)))
               for run in args.runs if os.path.exists(os.path.join(run, "station_scores.csv"))]
     if frames:
         st = pd.concat(frames, ignore_index=True)
-        agg = st.groupby(['split', 'station'])[['HSS', 'PSS', 'POD', 'FAR', 'fog', 'samples']].agg(['mean', 'std'])
-        print(f"\nPer station over {st['run'].nunique()} runs (HSS mean +/- std)")
-        for split in ['validation', 'testing']:
-            if split not in agg.index.get_level_values(0):
-                continue
-            cells = [f"{station} {agg.loc[(split, station), ('HSS', 'mean')]:.3f} +/- "
-                     f"{agg.loc[(split, station), ('HSS', 'std')]:.3f} ({int(agg.loc[(split, station), ('fog', 'mean')])} fog)"
-                     for station in agg.loc[split].index]
-            print(f"  {split.capitalize():<11}" + "   ".join(cells))
+        if 'thresholds' not in st:                       # runs from before per-station thresholds
+            st['thresholds'] = 'global'
+        cols = [c for c in ['HSS', 'PSS', 'POD', 'FAR', 'CSI', 'fog', 'samples'] if c in st]
+        agg = st.groupby(['thresholds', 'split', 'station'])[cols].agg(['mean', 'std'])
+        agg.columns = [f"{c}_{a}" for c, a in agg.columns]
+        agg['runs'] = st.groupby(['thresholds', 'split', 'station'])['run'].nunique()
+        agg = agg.reset_index()
+        print(f"\nPooled ('all') and per station over {st['run'].nunique()} runs (HSS mean +/- std)")
+        for mode in ['global', 'per_station']:
+            for split in ['validation', 'testing']:
+                sub = agg[(agg.thresholds == mode) & (agg.split == split)]
+                if sub.empty:
+                    continue
+                cells = [f"{r.station} {r.HSS_mean:.3f} +/- {r.HSS_std:.3f} ({int(r.fog_mean)} fog)" for r in sub.itertuples()]
+                print(f"  {mode:<12}{split.capitalize():<11}" + "   ".join(cells))
         out = args.out.replace('.csv', '_stations.csv')
-        agg.to_csv(out)
+        agg.to_csv(out, index=False)
         print(f"Saved {out}")
-
 
 if __name__ == "__main__":
     main()

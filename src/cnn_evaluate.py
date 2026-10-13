@@ -217,6 +217,69 @@ def evaluate_with_training_threshold(train, val, test, metric='HSS'):
     return threshold, [list(train_scores), test_eval(val[0], val[1], threshold), test_eval(test[0], test[1], threshold)]
 
 
+SPLIT_NAMES = ('training', 'validation', 'testing')
+
+
+def evaluate_with_station_thresholds(train, val, test, metric='HSS'):
+    """
+    Variant of evaluate_with_training_threshold with one threshold per station, each
+    chosen on that station's own training samples (an extension: the paper has one site).
+    Each argument is (ytrue, ypred, station), station an array of station ids per sample.
+    A station without fog in its training samples keeps the pooled training threshold.
+    Returns (thresholds {station: thr}, [train, val, test] pooled scores,
+             {station: [train, val, test] scores}), scores in REPORT_LABELS order
+    (None for a split without samples of that station).
+    """
+    global_thr = skilled_metrics(np.asarray(train[0]), np.asarray(train[1]), metric)[0]
+    y_tr, p_tr, s_tr = (np.asarray(a) for a in train)
+    thresholds = {}
+    for st in sorted(set(s_tr)):
+        sel = s_tr == st
+        thresholds[st] = skilled_metrics(y_tr[sel], p_tr[sel], metric)[0] if (y_tr[sel] == 0).any() else global_thr
+    pooled, per_station = [], {st: [] for st in thresholds}
+    for split in (train, val, test):
+        ytrue, ypred, station = (np.asarray(a) for a in split)
+        thr = np.array([thresholds.get(s, global_thr) for s in station], dtype=float)
+        # Each sample at its station's threshold: P(non-fog) > thr  <=>  P(non-fog) - thr + 0.5 > 0.5
+        shifted = np.c_[np.zeros(len(thr)), ypred[:, 1] - thr + 0.5]
+        pooled.append(test_eval(ytrue, shifted, 0.5))
+        for st in thresholds:
+            sel = station == st
+            per_station[st].append(test_eval(ytrue[sel], ypred[sel], thresholds[st]) if sel.any() else None)
+    return thresholds, pooled, per_station
+
+
+def station_score_table(split_data, metric='HSS'):
+    """
+    Pooled ('all') and per-station scores of one set of predictions under both threshold rules:
+      thresholds='global'       one threshold chosen on all training samples (paper Section 3.1)
+      thresholds='per_station'  one threshold per station, chosen on its training samples
+    split_data maps each of SPLIT_NAMES to (ytrue, ypred, station).
+    Returns (rows, global threshold, {station: threshold}).
+    """
+    data = [tuple(np.asarray(a) for a in split_data[s]) for s in SPLIT_NAMES]
+    g_thr, g_scores = evaluate_with_training_threshold(*[(y, p) for y, p, _ in data], metric=metric)
+    s_thr, s_pooled, _ = evaluate_with_station_thresholds(*data, metric=metric)
+    rows = []
+    for i, split in enumerate(SPLIT_NAMES):
+        y, p, st = data[i]
+
+        def add(mode, station, thr, scores, sel):
+            rows.append({'thresholds': mode, 'split': split, 'station': station, 'threshold': thr,
+                         'samples': int(sel.sum()), 'fog': int((y[sel] == 0).sum()),
+                         **dict(zip(REPORT_LABELS, [float(v) for v in scores]))})
+
+        everything = np.ones(len(y), bool)
+        add('global', 'all', g_thr, g_scores[i], everything)
+        add('per_station', 'all', float('nan'), s_pooled[i], everything)
+        for station in sorted(set(st)):
+            sel = st == station
+            add('global', station, g_thr, test_eval(y[sel], p[sel], g_thr), sel)
+            thr = s_thr.get(station, g_thr)
+            add('per_station', station, thr, test_eval(y[sel], p[sel], thr), sel)
+    return rows, g_thr, s_thr
+
+
 def write_metrics_report(filename, threshold, scores, split_name):
     with open(filename, 'w') as f:
         f.write(f'Threshold: {threshold:.4f} (HSS-optimal on the training data)\n')

@@ -1,9 +1,20 @@
 """
 lead_summary.py
 ===============
-Collects the results of a lead-time sweep (one lead_<L>h/ folder per lead time,
-each with the seed runs, seed summaries and reference forecasts) into one table
-and a skill-versus-lead-time figure.
+Collects the results of a lead-time sweep into one table and skill-versus-lead-time
+figures. The sweep folder holds one lead_<L>h_w<W>/ folder per lead time L and fog label
+window W (W = 0: fog at the label time; W = 3: fog within +/-3 h; older sweeps without
+_w<W> count as W = 0), each with the seed runs, seed summaries, reference forecasts and,
+if computed, bootstrap_ci.csv.
+
+Scores are given under both threshold rules (thresholds = global: one training threshold
+for all stations, as in the paper; per_station: one training threshold per station).
+Persistence needs no threshold and appears under both.
+
+Outputs in the sweep folder:
+  lead_summary.csv            every score, pooled ('all') and per station
+  hss_vs_lead_w<W>.png        HSS against lead time per label window (validation, test)
+  hss_vs_lead_windows.png     FogNet and logistic regression for the label windows side by side
 
 Usage:
   python lead_summary.py --sweep_dir base_case_output/Run_<timestamp>
@@ -18,7 +29,61 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
+plt.rcParams.update({'font.size': 9})
+
 SCORES = ['HSS', 'PSS', 'POD', 'FAR']
+METHODS = ['FogNet', 'Logistic regression', 'Persistence', 'Climatology']
+MODES = ['global', 'per_station']
+
+
+def collect(sweep_dir):
+    rows = []
+    for lead_dir in sorted(glob.glob(os.path.join(sweep_dir, "lead_*h*"))):
+        m = re.search(r"lead_(\d+)h(?:_w(\d+(?:\.\d+)?))?$", os.path.normpath(lead_dir))
+        if not m or not os.path.isdir(lead_dir):
+            continue
+        lead, window = int(m.group(1)), float(m.group(2) or 0)
+        common = {'window': window, 'lead': lead}
+
+        stations = os.path.join(lead_dir, "seed_summary_stations.csv")
+        per_run = os.path.join(lead_dir, "seed_summary_per_run.csv")
+        st = pd.read_csv(stations) if os.path.exists(stations) else None
+        if st is not None and 'thresholds' in st:
+            for r in st.to_dict('records'):
+                rows.append({**common, 'method': 'FogNet', 'thresholds': r['thresholds'], 'split': r['split'],
+                             'station': r['station'], 'runs': r.get('runs'),
+                             **{f"{s}_mean": r[f"{s}_mean"] for s in SCORES}, **{f"{s}_std": r[f"{s}_std"] for s in SCORES}})
+        elif os.path.exists(per_run):                    # sweeps from before per-station thresholds
+            for split, g in pd.read_csv(per_run).groupby('split'):
+                rows.append({**common, 'method': 'FogNet', 'thresholds': 'global', 'split': split, 'station': 'all',
+                             'runs': len(g), **{f"{s}_mean": g[s].mean() for s in SCORES},
+                             **{f"{s}_std": g[s].std() for s in SCORES}})
+
+        ref = os.path.join(lead_dir, "reference_baselines.csv")
+        if os.path.exists(ref):
+            d = pd.read_csv(ref)
+            if 'thresholds' not in d:
+                d['thresholds'] = 'global'
+            for r in d.to_dict('records'):
+                rows.append({**common, 'method': r['method'], 'thresholds': r['thresholds'], 'split': r['split'],
+                             'station': r['station'], **{f"{s}_mean": r[s] for s in SCORES}})
+
+        ci = os.path.join(lead_dir, "bootstrap_ci.csv")
+        if os.path.exists(ci):
+            for r in pd.read_csv(ci).to_dict('records'):
+                rows.append({**common, 'method': r['quantity'], 'thresholds': r['thresholds'], 'split': r['split'],
+                             'station': r['station'], 'HSS_mean': r['HSS'], 'HSS_ci_low': r['ci_low'],
+                             'HSS_ci_high': r['ci_high'], 'p_not_better': r['p_not_better'], 'source': 'bootstrap'})
+    return pd.DataFrame(rows)
+
+
+def lookup(df, method, mode, split, lead, window, station='all', source=None):
+    """Score row for one cell; persistence (thresholds 'fixed') serves both threshold rules."""
+    modes = [mode, 'fixed']
+    sel = df[(df.method == method) & df.thresholds.isin(modes) & (df.split == split) & (df.lead == lead)
+             & (df.window == window) & (df.station == station)]
+    sel = sel[sel.source == 'bootstrap'] if source else sel[sel.source != 'bootstrap']
+    return None if sel.empty else sel.iloc[0]
 
 
 def main():
@@ -26,77 +91,111 @@ def main():
     parser.add_argument("--sweep_dir", required=True)
     args = parser.parse_args()
 
-    rows = []
-    for lead_dir in glob.glob(os.path.join(args.sweep_dir, "lead_*h")):
-        lead = int(re.search(r"lead_(\d+)h", lead_dir).group(1))
-        per_run = os.path.join(lead_dir, "seed_summary_per_run.csv")
-        if os.path.exists(per_run):
-            d = pd.read_csv(per_run)
-            for split, g in d.groupby('split'):
-                rows.append({'lead': lead, 'method': 'FogNet', 'split': split, 'station': 'all', 'runs': len(g),
-                             **{f"{s}_mean": g[s].mean() for s in SCORES}, **{f"{s}_std": g[s].std() for s in SCORES}})
-        stations = os.path.join(lead_dir, "seed_summary_stations.csv")
-        if os.path.exists(stations):
-            st = pd.read_csv(stations, header=[0, 1], index_col=[0, 1])
-            for (split, station), r in st.iterrows():
-                rows.append({'lead': lead, 'method': 'FogNet', 'split': split, 'station': station,
-                             **{f"{s}_mean": r[(s, 'mean')] for s in SCORES}, **{f"{s}_std": r[(s, 'std')] for s in SCORES}})
-        ref = os.path.join(lead_dir, "reference_baselines.csv")
-        if os.path.exists(ref):
-            for _, r in pd.read_csv(ref).iterrows():
-                rows.append({'lead': lead, 'method': r['method'], 'split': r['split'], 'station': r['station'],
-                             **{f"{s}_mean": r[s] for s in SCORES}})
-    if not rows:
+    df = collect(args.sweep_dir)
+    if df.empty:
         raise SystemExit(f"No lead_*h results found in {args.sweep_dir}")
-
-    df = pd.DataFrame(rows).sort_values(['station', 'split', 'method', 'lead'])
+    if 'source' not in df:
+        df['source'] = None
+    df = df.sort_values(['window', 'thresholds', 'station', 'split', 'method', 'lead'])
     out_csv = os.path.join(args.sweep_dir, "lead_summary.csv")
     df.to_csv(out_csv, index=False)
 
-    pooled = df[df.station == 'all']
-    print("\nHSS by lead time (pooled over stations; FogNet mean +/- std over seeds)\n")
-    methods = ['FogNet', 'Logistic regression', 'Persistence', 'Climatology']
-    leads = sorted(pooled['lead'].unique())
-    for split in ['validation', 'testing']:
-        print(f"{split.capitalize()}:")
-        print(f"  {'Method':<21}" + "".join(f"{f'{l} h':>18}" for l in leads))
-        for m in methods:
-            cells = []
-            for l in leads:
-                r = pooled[(pooled.method == m) & (pooled.split == split) & (pooled.lead == l)]
-                if r.empty:
-                    cells.append("-")
-                elif m == 'FogNet':
-                    cells.append(f"{r.HSS_mean.iloc[0]:.3f} +/- {r.HSS_std.iloc[0]:.3f}")
-                else:
-                    cells.append(f"{r.HSS_mean.iloc[0]:.3f}")
-            print(f"  {m:<21}" + "".join(f"{c:>18}" for c in cells))
-        print()
-
-    # Figure: HSS against lead time, validation and test
-    fig, axes = plt.subplots(1, 2, figsize=(9, 3.6), sharey=True)
-    style = {'FogNet': ('#2a6fb0', 'o', '-'), 'Logistic regression': ('#e08a2c', 's', '--'),
-             'Persistence': ('#3c9a5f', '^', ':')}
-    for ax, split, title in [(axes[0], 'validation', 'Validation'), (axes[1], 'testing', 'Test')]:
-        for m, (c, mk, ls) in style.items():
-            r = pooled[(pooled.method == m) & (pooled.split == split)].sort_values('lead')
-            if r.empty:
+    windows = sorted(df['window'].unique())
+    leads = sorted(df['lead'].unique())
+    for w in windows:
+        label = "fog at the label time" if w == 0 else f"fog within +/-{w:g} h"
+        for mode in MODES:
+            if df[(df.window == w) & (df.thresholds == mode)].empty:
                 continue
-            if m == 'FogNet':
-                ax.errorbar(r['lead'], r['HSS_mean'], yerr=r['HSS_std'], color=c, marker=mk, ls=ls, capsize=3, label=m)
-            else:
-                ax.plot(r['lead'], r['HSS_mean'], color=c, marker=mk, ls=ls, label=m)
-        ax.axhline(0, color='k', lw=0.8)
-        ax.set_xticks(leads)
-        ax.set_xlabel("Lead time (h)")
-        ax.set_title(title)
-        ax.grid(alpha=0.3)
-    axes[0].set_ylabel("Heidke skill score")
-    axes[0].legend(frameon=False, fontsize=8)
-    fig.tight_layout()
-    out_png = os.path.join(args.sweep_dir, "hss_vs_lead.png")
-    fig.savefig(out_png, dpi=200)
-    print(f"Saved {out_csv} and {out_png}")
+            print(f"\nHSS by lead time, labels: {label}, thresholds: {mode} "
+                  f"(pooled over stations; FogNet mean +/- std over seeds; [95 % bootstrap interval])")
+            for split in ['validation', 'testing']:
+                print(f"{split.capitalize()}:")
+                print(f"  {'Method':<21}" + "".join(f"{f'{l} h':>30}" for l in leads))
+                for m in METHODS:
+                    cells = []
+                    for l in leads:
+                        r = lookup(df, m, mode, split, l, w)
+                        if r is None:
+                            cells.append("-")
+                            continue
+                        cell = f"{r.HSS_mean:.3f}" + (f" +/- {r.HSS_std:.3f}" if m == 'FogNet' and r.HSS_std == r.HSS_std else "")
+                        ci = lookup(df, m, mode, split, l, w, source=True)
+                        if ci is not None:
+                            cell += f" [{ci.HSS_ci_low:.2f},{ci.HSS_ci_high:.2f}]"
+                        cells.append(cell)
+                    print(f"  {m:<21}" + "".join(f"{c:>30}" for c in cells))
+                for diff in ['FogNet - Logistic regression', 'FogNet - Persistence']:
+                    cells = []
+                    for l in leads:
+                        ci = lookup(df, diff, mode, split, l, w, source=True)
+                        cells.append("-" if ci is None else
+                                     f"{ci.HSS_mean:+.3f} [{ci.HSS_ci_low:+.2f},{ci.HSS_ci_high:+.2f}]")
+                    if any(c != "-" for c in cells):
+                        print(f"  {diff.replace('Logistic regression', 'LR'):<21}" + "".join(f"{c:>30}" for c in cells))
+
+    # Figure per label window: HSS against lead time, both threshold rules
+    style = {'FogNet': ('#2a6fb0', 'o'), 'Logistic regression': ('#e08a2c', 's'), 'Persistence': ('#3c9a5f', '^')}
+    outputs = [out_csv]
+    for w in windows:
+        fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.4), sharey=True)
+        for ax, split, title in [(axes[0], 'validation', 'Validation'), (axes[1], 'testing', 'Test')]:
+            for m, (c, mk) in style.items():
+                for mode, ls, alpha in [('global', '-', 1.0), ('per_station', '--', 0.6)]:
+                    if m == 'Persistence' and mode == 'per_station':
+                        continue
+                    pts = [(l, lookup(df, m, mode, split, l, w)) for l in leads]
+                    pts = [(l, r) for l, r in pts if r is not None]
+                    if not pts:
+                        continue
+                    x = [l for l, _ in pts]
+                    y = [r.HSS_mean for _, r in pts]
+                    name = m if m == 'Persistence' else f"{m} ({'one threshold' if mode == 'global' else 'per-station thr.'})"
+                    if m == 'FogNet':
+                        yerr = [r.HSS_std if r.HSS_std == r.HSS_std else 0 for _, r in pts]
+                        ax.errorbar(x, y, yerr=yerr, color=c, marker=mk, ls=ls, alpha=alpha, capsize=3, label=name)
+                    else:
+                        ax.plot(x, y, color=c, marker=mk, ls=':' if m == 'Persistence' else ls, alpha=alpha, label=name)
+            ax.axhline(0, color='k', lw=0.8)
+            ax.set_xticks(leads)
+            ax.set_xlabel("Lead time (h)")
+            ax.set_title(title)
+            ax.grid(alpha=0.3)
+        axes[0].set_ylabel("Heidke skill score")
+        handles, labels = axes[1].get_legend_handles_labels()
+        fig.legend(handles, labels, loc='lower center', ncol=3, frameon=False, fontsize=8)
+        fig.suptitle("Fog at the label time" if w == 0 else f"Fog within +/-{w:g} h of the label time", fontsize=10)
+        fig.tight_layout(rect=(0, 0.12, 1, 1))
+        out_png = os.path.join(args.sweep_dir, f"hss_vs_lead_w{w:g}.png")
+        fig.savefig(out_png, dpi=200)
+        plt.close(fig)
+        outputs.append(out_png)
+
+    # Label windows side by side (global threshold, test)
+    if len(windows) > 1:
+        fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.4), sharey=True)
+        for ax, split, title in [(axes[0], 'validation', 'Validation'), (axes[1], 'testing', 'Test')]:
+            for w, ls in zip(windows, ['-', '--', '-.', ':']):
+                for m in ['FogNet', 'Logistic regression']:
+                    pts = [(l, lookup(df, m, 'global', split, l, w)) for l in leads]
+                    pts = [(l, r) for l, r in pts if r is not None]
+                    if pts:
+                        ax.plot([l for l, _ in pts], [r.HSS_mean for _, r in pts], color=style[m][0], marker=style[m][1],
+                                ls=ls, label=f"{m}, {'exact time' if w == 0 else f'+/-{w:g} h'}")
+            ax.axhline(0, color='k', lw=0.8)
+            ax.set_xticks(leads)
+            ax.set_xlabel("Lead time (h)")
+            ax.set_title(title)
+            ax.grid(alpha=0.3)
+        axes[0].set_ylabel("Heidke skill score")
+        handles, labels = axes[1].get_legend_handles_labels()
+        fig.legend(handles, labels, loc='lower center', ncol=2, frameon=False, fontsize=8)
+        fig.tight_layout(rect=(0, 0.14, 1, 1))
+        out_png = os.path.join(args.sweep_dir, "hss_vs_lead_windows.png")
+        fig.savefig(out_png, dpi=200)
+        plt.close(fig)
+        outputs.append(out_png)
+    print(f"\nSaved {', '.join(outputs)}")
 
 
 if __name__ == "__main__":

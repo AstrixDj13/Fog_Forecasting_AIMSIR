@@ -1,7 +1,8 @@
 #!/bin/bash
 # run_base_case.sh
 # FogNet pipeline on OpenShift: ERA5 data preparation, then the paper-faithful FogNet
-# for every lead time in LEADS (one run per seed), reference forecasts and summaries.
+# for every fog label window in FOG_WINDOWS and lead time in LEADS (one run per seed),
+# reference forecasts, bootstrap confidence intervals and summaries.
 set -e
 
 # --- Configuration ---
@@ -12,10 +13,15 @@ VAL_YEARS="2018,2020"
 TEST_YEARS="2022"
 
 TARGET_MODE="C"
-# Fog label stations: one 32x32 patch centred on each, every year used for every station
-STATIONS="EICK,EIKN,EIDW"          # Cork, Knock, Dublin
+# Fog label stations: one 32x32 patch centred on each, every year used for every station.
+# Cork and Knock only (supervisors' decision, Oct 2026, until a higher-quality station is found)
+STATIONS="EICK,EIKN"
 # Lead times: inputs at t are labelled with fog at t + lead (0 = diagnosis at the input time)
 LEADS="0 6 12 24"
+# Fog label window in hours: 0 = fog reported within +/-30 min of the label time (paper);
+# 3 = fog reported at any time within +/-3 h. Each window has its own label folders
+# (<lead>HOURS, <lead>HOURS_W3); the input cubes are shared.
+FOG_WINDOWS="0 3"
 # Months of the label time to keep (Cork fog varies little through the year, Met Eireann)
 MONTHS="all"
 # Input history: fields at t-12 h and t-6 h are stacked with those at t
@@ -27,8 +33,8 @@ EPOCHS=50
 LEARNING_RATE=0.0009
 WEIGHT_PENALTY=0.001
 DROPOUT=0.4
-# One training run per seed and lead time; results reported as mean +/- std over seeds.
-# With three stations each run takes roughly 1.5-2 h.
+# One training run per seed, lead time and label window; results as mean +/- std over seeds.
+# With two stations each run takes roughly 1 h (4 leads x 2 windows x 3 seeds = 24 runs).
 SEEDS="1 2 3"
 
 export PYTHONPATH="$HOME/persistent_packages:$PYTHONPATH"
@@ -52,6 +58,7 @@ exec > >(tee -a "$RUN_DIR/pipeline.log") 2>&1
     echo "target_mode:     $TARGET_MODE"
     echo "stations:        $STATIONS"
     echo "leads:           $LEADS"
+    echo "fog_windows:     $FOG_WINDOWS"
     echo "history_hours:   $HISTORY_HOURS"
     echo "months:          $MONTHS"
     echo "batch_size:      $BATCH_SIZE"
@@ -65,36 +72,43 @@ git diff > "$RUN_DIR/uncommitted.diff" 2>/dev/null || true
 
 echo "=========================================================="
 echo "    FogNet OpenShift Pipeline ($START_YEAR - $END_YEAR)"
-echo "    Stations: $STATIONS   Leads: $LEADS h"
+echo "    Stations: $STATIONS   Leads: $LEADS h   Fog windows: $FOG_WINDOWS h"
 echo "    Run folder: $RUN_DIR"
 echo "=========================================================="
 
-# 1. Prepare data (cubes once per station-year, labels per lead; finished station-years are skipped)
-echo "[STEP 1] Checking data availability..."
-DATA_MISSING=0
-for YEAR in $(seq $START_YEAR $END_YEAR); do
-    for ST in ${STATIONS//,/ }; do
-        # Label files are written last, so their presence means the station-year is done
-        # (station-years without any observation have empty label files and no cubes)
-        for LEAD in $LEADS; do
-            [ -f "./data/${LEAD}HOURS/TARGET/target${YEAR}_${ST}_${LEAD}.csv" ] || DATA_MISSING=1
+# Label folder suffix of a fog window (matches prepare_base_case_data.py)
+label_tag() { if [ "$1" = "0" ]; then echo ""; else echo "_W$1"; fi; }
+
+# 1. Prepare data (cubes once per station-year, labels per lead and window; finished station-years are skipped)
+for W in $FOG_WINDOWS; do
+    TAG=$(label_tag $W)
+    echo "[STEP 1] Fog window $W h: checking data availability..."
+    DATA_MISSING=0
+    for YEAR in $(seq $START_YEAR $END_YEAR); do
+        for ST in ${STATIONS//,/ }; do
+            # Label files are written last, so their presence means the station-year is done
+            # (station-years without any observation have empty label files and no cubes)
+            for LEAD in $LEADS; do
+                [ -f "./data/${LEAD}HOURS${TAG}/TARGET/target${YEAR}_${ST}_${LEAD}.csv" ] || DATA_MISSING=1
+            done
         done
     done
+    if [ $DATA_MISSING -eq 0 ]; then
+        echo "[STEP 1] Fog window $W h: all cubes and labels found. Skipping data preparation."
+    else
+        echo "[STEP 1] Fog window $W h: preparing missing station-years (Mode $TARGET_MODE; existing cubes are reused)..."
+        python prepare_base_case_data.py \
+            --start_year $START_YEAR --end_year $END_YEAR \
+            --stations "$STATIONS" \
+            --lead_hours "${LEADS// /,}" \
+            --target_mode $TARGET_MODE \
+            --fog_window_hours $W \
+            --months "$MONTHS" \
+            --history_hours "$HISTORY_HOURS"
+    fi
 done
-if [ $DATA_MISSING -eq 0 ]; then
-    echo "[STEP 1] All cubes and labels found. Skipping data preparation."
-else
-    echo "[STEP 1] Preparing missing station-years (Mode $TARGET_MODE)..."
-    python prepare_base_case_data.py \
-        --start_year $START_YEAR --end_year $END_YEAR \
-        --stations "$STATIONS" \
-        --lead_hours "${LEADS// /,}" \
-        --target_mode $TARGET_MODE \
-        --months "$MONTHS" \
-        --history_hours "$HISTORY_HOURS"
-fi
 
-# 2. Train and evaluate, per lead time and seed
+# 2. Train and evaluate, per label window, lead time and seed
 echo "[GPU] Detecting available GPU/MIG instance..."
 MIG_UUID=$(nvidia-smi -L 2>/dev/null | grep -oP 'MIG-[a-f0-9-]+' | head -1)
 if [ -n "$MIG_UUID" ]; then
@@ -107,45 +121,51 @@ else
     echo "[GPU] WARNING: No GPU found. Training will use CPU."
 fi
 
-for LEAD in $LEADS; do
-    LEAD_DIR="$RUN_DIR/lead_${LEAD}h"
-    SEED_DIRS=""
-    for SEED in $SEEDS; do
-        echo "[STEP 2] Lead $LEAD h, seed $SEED -> $LEAD_DIR/seed_${SEED}"
-        python src/train.py \
-            --name "BaseCase_S3" \
-            --directory "./data/" \
-            --output_directory "$LEAD_DIR/seed_${SEED}" \
-            --time_horizon $LEAD \
+for W in $FOG_WINDOWS; do
+    TAG=$(label_tag $W)
+    for LEAD in $LEADS; do
+        LEAD_DIR="$RUN_DIR/lead_${LEAD}h_w${W}"
+        SEED_DIRS=""
+        for SEED in $SEEDS; do
+            echo "[STEP 2] Fog window $W h, lead $LEAD h, seed $SEED -> $LEAD_DIR/seed_${SEED}"
+            python src/train.py \
+                --name "BaseCase_S3" \
+                --directory "./data/" \
+                --output_directory "$LEAD_DIR/seed_${SEED}" \
+                --time_horizon $LEAD \
+                --label_tag "$TAG" \
+                --stations "$STATIONS" \
+                --train_years "$TRAIN_YEARS" \
+                --val_years "$VAL_YEARS" \
+                --test_years "$TEST_YEARS" \
+                --batch_size $BATCH_SIZE \
+                --epochs $EPOCHS \
+                --learning_rate $LEARNING_RATE \
+                --weight_penalty $WEIGHT_PENALTY \
+                --dropout $DROPOUT \
+                --seed $SEED \
+                --force
+            SEED_DIRS="$SEED_DIRS $LEAD_DIR/seed_${SEED}"
+        done
+
+        # 3. Summary over seeds, reference forecasts and bootstrap intervals for this lead time and window
+        echo "[STEP 3] Fog window $W h, lead $LEAD h: summarising seeds, reference forecasts, bootstrap intervals..."
+        python summarize_runs.py --runs $SEED_DIRS --out "$LEAD_DIR/seed_summary.csv"
+        python reference_baselines.py \
+            --data_dir "./data" \
+            --lead_hours $LEAD \
+            --label_tag "$TAG" \
             --stations "$STATIONS" \
             --train_years "$TRAIN_YEARS" \
             --val_years "$VAL_YEARS" \
             --test_years "$TEST_YEARS" \
-            --batch_size $BATCH_SIZE \
-            --epochs $EPOCHS \
-            --learning_rate $LEARNING_RATE \
-            --weight_penalty $WEIGHT_PENALTY \
-            --dropout $DROPOUT \
-            --seed $SEED \
-            --force
-        SEED_DIRS="$SEED_DIRS $LEAD_DIR/seed_${SEED}"
+            --out "$LEAD_DIR/reference_baselines.csv"
+        python bootstrap_ci.py --lead_dir "$LEAD_DIR"
     done
-
-    # 3. Summary over seeds and reference forecasts for this lead time
-    echo "[STEP 3] Lead $LEAD h: summarising seeds and computing reference forecasts..."
-    python summarize_runs.py --runs $SEED_DIRS --out "$LEAD_DIR/seed_summary.csv"
-    python reference_baselines.py \
-        --data_dir "./data" \
-        --lead_hours $LEAD \
-        --stations "$STATIONS" \
-        --train_years "$TRAIN_YEARS" \
-        --val_years "$VAL_YEARS" \
-        --test_years "$TEST_YEARS" \
-        --out "$LEAD_DIR/reference_baselines.csv"
 done
 
-# 4. Skill against lead time
-echo "[STEP 4] Summarising all lead times..."
+# 4. Skill against lead time, per label window
+echo "[STEP 4] Summarising all lead times and label windows..."
 python lead_summary.py --sweep_dir "$RUN_DIR"
 
 echo "finished:        $(date '+%Y-%m-%d %H:%M:%S %Z')" >> "$RUN_DIR/run_config.txt"

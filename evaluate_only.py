@@ -58,9 +58,10 @@ with open(os.path.join(subdir, "run_summary.json")) as fh:
 horizon, stations, data_dir = run['lead_hours'], run['stations'], run.get('data_dir', './data/')
 print(f"Run {subdir}: lead {horizon} h, stations {stations}")
 
-train_files, train_rows, train_t = load_split(data_dir, sample_keys(run['train_years'], stations), horizon)
-val_files,   val_rows,   val_t   = load_split(data_dir, sample_keys(run['val_years'], stations), horizon)
-test_files,  test_rows,  test_t  = load_split(data_dir, sample_keys(run['test_years'], stations), horizon)
+tag = run.get('label_tag', '')
+train_files, train_rows, train_t = load_split(data_dir, sample_keys(run['train_years'], stations), horizon, tag)
+val_files,   val_rows,   val_t   = load_split(data_dir, sample_keys(run['val_years'], stations), horizon, tag)
+test_files,  test_rows,  test_t  = load_split(data_dir, sample_keys(run['test_years'], stations), horizon, tag)
 Training_targets, Validation_targets, Testing_targets = (t['VIS_Cat'].to_numpy() for t in (train_t, val_t, test_t))
 
 device = get_device()
@@ -95,4 +96,12 @@ for split, ytrue, yprob, scores in splits:
     cnn_evaluate.plot_confusion_matrix(ytrue, yprob, f"{subdir}{split.capitalize()}_Confusion_Matrix.png",
                                        title=f"{split.capitalize()} Confusion Matrix", threshold=threshold)
     print(f"{split.capitalize():<11}-> HSS: {fmt(scores[9])}, PSS: {fmt(scores[8])}, POD: {fmt(scores[4])}, FAR: {fmt(scores[6])}")
+tables = dict(zip(cnn_evaluate.SPLIT_NAMES, [train_t, val_t, test_t]))
+station_rows, _, station_thresholds = cnn_evaluate.station_score_table(
+    {split: (ytrue, yprob, tables[split]['Station'].to_numpy()) for split, ytrue, yprob, _ in splits})
+pd.DataFrame(station_rows).to_csv(os.path.join(subdir, 'station_scores.csv'), index=False)
+print("Per-station thresholds: " + ", ".join(f"{st} {t:.3f}" for st, t in station_thresholds.items()))
+for r in station_rows:
+    if r['split'] != 'training':
+        print(f"  {r['thresholds']:<12}{r['split']:<11}{r['station']:<6} HSS {fmt(r['HSS'])} ({r['fog']} fog)")
 print(f"Reports saved to: {subdir}")

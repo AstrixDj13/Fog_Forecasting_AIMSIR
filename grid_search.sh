@@ -19,7 +19,8 @@ VAL_YEARS="2018,2020"
 TEST_YEARS="2022"
 START_YEAR=2011
 END_YEAR=2022
-STATIONS="EICK,EIKN,EIDW"          # Cork, Knock, Dublin
+# Cork and Knock only (supervisors' decision, Oct 2026, until a higher-quality station is found)
+STATIONS="EICK,EIKN"
 LEAD_HOURS=24                      # lead time of the search
 PREP_LEADS="0 6 12 24"             # labels prepared for all lead times, for the later sweep
 TARGET_MODE="C"
