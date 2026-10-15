@@ -100,10 +100,16 @@ def main():
                 f"constant P(fog) = {fog_rate:.3f}")
     thresholds['Climatology'] = {'global': float(thr), 'fog_rate': fog_rate}
 
-    # Persistence: fog observed at the input time (label time of a sample at that time)
+    # Persistence: fog observed at the input time (label time of a sample at that time).
+    # Always the exact-time observation: a windowed label at t would include reports up to
+    # t + window, which are not known at the input time.
     if lead > 0:
         observed = {}
-        for path in glob.glob(os.path.join(target_dir(args.data_dir, lead, tag), f"target*_{lead}.csv")):
+        obs_dir = target_dir(args.data_dir, lead, "")
+        if tag and not glob.glob(os.path.join(obs_dir, f"target*_{lead}.csv")):
+            raise SystemExit(f"Persistence needs the exact-time labels in {obs_dir} "
+                             f"(prepare_base_case_data.py --fog_window_hours 0)")
+        for path in glob.glob(os.path.join(obs_dir, f"target*_{lead}.csv")):
             t = pd.read_csv(path, dtype={'Date': str, 'Station': str})
             observed.update(zip(zip(t['Station'], t['Date']), t['VIS_Cat'].astype(int)))
         note = "fog at t -> fog at t + lead"
