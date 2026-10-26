@@ -1,5 +1,4 @@
 import os
-os.environ["LD_LIBRARY_PATH"] = "/lib64:/usr/lib64:" + os.environ.get("LD_LIBRARY_PATH", "")
 
 import numpy as np
 import pandas as pd

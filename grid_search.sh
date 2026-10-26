@@ -38,7 +38,10 @@ SEARCH_SEEDS="1 2"
 SEEDS="1 2 3 4 5"
 
 export PYTHONPATH="$HOME/persistent_packages:$PYTHONPATH"
-export LD_LIBRARY_PATH=/lib64:/usr/lib64:$LD_LIBRARY_PATH
+# PyTorch brings its own CUDA and cuDNN libraries; no library path is needed. Since the
+# October 2026 OpenShift update, /lib64 holds a different cuDNN that breaks convolutions
+# (CUDNN_STATUS_NOT_INITIALIZED) when put first, so the path is cleared.
+unset LD_LIBRARY_PATH
 
 # --- Run folder ---
 RUN_ID="Grid_$(date +%Y%m%d_%H%M%S)"

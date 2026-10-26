@@ -1,8 +1,5 @@
 import os
 
-# --- MIG/CUDA driver-compat fix: must run BEFORE torch touches CUDA ---
-os.environ["LD_LIBRARY_PATH"] = "/lib64:/usr/lib64:" + os.environ.get("LD_LIBRARY_PATH", "")
-
 import torch
 import numpy as np
 import pandas as pd
