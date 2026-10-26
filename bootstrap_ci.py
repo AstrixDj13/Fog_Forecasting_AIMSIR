@@ -6,6 +6,9 @@ from the saved per-sample predictions; nothing is retrained or re-thresholded.
 
   FogNet               seed_*/predictions.csv, thresholds from seed_*/run_summary.json
                        (score = mean HSS over seeds, as reported)
+  FogNet ensemble      the seeds' P(non-fog) averaged per sample, with its own thresholds
+                       chosen on its training samples like every other forecast; saved as
+                       ensemble_predictions.csv and ensemble_thresholds.json
   Logistic regression  reference_predictions.csv + reference_thresholds.json
   Persistence          reference_predictions.csv (yes/no forecast)
 
@@ -43,6 +46,55 @@ def hss(c):
     return np.where(den > 0, 2 * (a * d - f * m) / np.where(den > 0, den, 1), np.nan)
 
 
+THRESHOLDS = np.arange(0, 1, 0.001)
+
+
+def hss_optimal_threshold(y, p_nonfog):
+    """Threshold on P(non-fog) with the highest HSS, scanned like cnn_evaluate.Optimal_Thr
+    (0 to 0.999 in steps of 0.001; the last of tied maxima)."""
+    obs = (np.asarray(y) == 0)[:, None]
+    pred = np.asarray(p_nonfog)[:, None] <= THRESHOLDS[None, :]
+    a, b = (pred & obs).sum(0), (pred & ~obs).sum(0)
+    c, d = (~pred & obs).sum(0), (~pred & ~obs).sum(0)
+    h = 2 * (a * d - b * c) / ((a + c) * (c + d) + (a + b) * (b + d) + 1e-6)
+    return float(THRESHOLDS[np.where(h == h.max())[0][-1]])
+
+
+def load_seeds(lead_dir):
+    """[(seed folder name, predictions table, run_summary)] of the seed runs in a lead folder."""
+    seeds = []
+    for run in sorted(glob.glob(os.path.join(lead_dir, "seed_*"))):
+        pred, summ = os.path.join(run, "predictions.csv"), os.path.join(run, "run_summary.json")
+        if not (os.path.exists(pred) and os.path.exists(summ)):
+            print(f"Skipping {run}: predictions.csv or run_summary.json missing")
+            continue
+        with open(summ) as fh:
+            s = json.load(fh)
+        seeds.append((os.path.basename(run), pd.read_csv(pred, dtype={'Station': str, 'Date': str}), s))
+    return seeds
+
+
+def ensemble_predictions(seeds, out_dir=None):
+    """Mean P(non-fog) over the seeds per sample, with thresholds chosen on its training samples
+    (files written to out_dir unless it is None)."""
+    ens = seeds[0][1][KEY + ['InputDate', 'VIS_Cat']].copy()
+    for name, df, _ in seeds:
+        m = ens[KEY].merge(df[KEY + ['P_nonfog']], on=KEY, how='left', validate='one_to_one')
+        ens[f"P_nonfog_{name}"] = m['P_nonfog'].to_numpy()
+    ens['P_nonfog'] = ens[[f"P_nonfog_{name}" for name, _, _ in seeds]].mean(axis=1)
+    ens['P_fog'] = 1 - ens['P_nonfog']
+    tr = ens[ens.split == 'training']
+    g_thr = hss_optimal_threshold(tr.VIS_Cat, tr.P_nonfog)
+    s_thr = {st: (hss_optimal_threshold(g.VIS_Cat, g.P_nonfog) if (g.VIS_Cat == 0).any() else g_thr)
+             for st, g in tr.groupby('Station')}
+    if out_dir is not None:
+        ens.to_csv(os.path.join(out_dir, "ensemble_predictions.csv"), index=False)
+        with open(os.path.join(out_dir, "ensemble_thresholds.json"), "w") as fh:
+            json.dump({'seeds': [name for name, _, _ in seeds], 'threshold': g_thr, 'station_thresholds': s_thr},
+                      fh, indent=2)
+    return ens, {'threshold': g_thr, 'station_thresholds': s_thr}
+
+
 def day_counts(day, n_days, obs_fog, pred_fog):
     """Contingency counts per day: (n_days, 4)."""
     cells = [obs_fog & pred_fog, obs_fog & ~pred_fog, ~obs_fog & pred_fog, ~obs_fog & ~pred_fog]
@@ -57,16 +109,7 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 
-    # FogNet seeds
-    seeds = []
-    for run in sorted(glob.glob(os.path.join(args.lead_dir, "seed_*"))):
-        pred, summ = os.path.join(run, "predictions.csv"), os.path.join(run, "run_summary.json")
-        if not (os.path.exists(pred) and os.path.exists(summ)):
-            print(f"Skipping {run}: predictions.csv or run_summary.json missing")
-            continue
-        with open(summ) as fh:
-            s = json.load(fh)
-        seeds.append((os.path.basename(run), pd.read_csv(pred, dtype={'Station': str, 'Date': str}), s))
+    seeds = load_seeds(args.lead_dir)
     if not seeds:
         raise SystemExit(f"No FogNet predictions in {args.lead_dir}/seed_*")
     ref_path = os.path.join(args.lead_dir, "reference_predictions.csv")
@@ -77,6 +120,11 @@ def main():
             ref_thr = json.load(fh)
     else:
         print(f"No {ref_path}: FogNet intervals only")
+    ens = ens_thr = None
+    if len(seeds) > 1:
+        ens, ens_thr = ensemble_predictions(seeds, args.lead_dir)
+        print(f"FogNet ensemble of {len(seeds)} seeds: threshold {ens_thr['threshold']:.3f} (training data), per station "
+              + ", ".join(f"{k} {v:.3f}" for k, v in ens_thr['station_thresholds'].items()))
 
     rng = np.random.default_rng(args.seed)
     rows = []
@@ -98,6 +146,7 @@ def main():
             return {'global': p_nonfog <= thr_global, 'per_station': p_nonfog <= per_st}
 
         fognet = [decide(aligned(df, 'P_nonfog'), s['threshold'], s.get('station_thresholds', {})) for _, df, s in seeds]
+        fn_ens = None if ens is None else decide(aligned(ens, 'P_nonfog'), ens_thr['threshold'], ens_thr['station_thresholds'])
         lr = pers = None
         if ref is not None and 'LR_P_nonfog' in ref:
             t = ref_thr['Logistic regression']
@@ -148,6 +197,14 @@ def main():
                     if mode == 'global':
                         add('fixed', 'Persistence', p_point, p_boot, pers_avail)
                     add(mode, 'FogNet - Persistence', fp_point - p_point, fp_boot - p_boot, pers_avail, diff=True)
+                if fn_ens is not None:
+                    e_point, e_boot = scores(fn_ens[mode])
+                    add(mode, 'FogNet ensemble', e_point, e_boot)
+                    if lr is not None:
+                        add(mode, 'FogNet ensemble - Logistic regression', e_point - lr_point, e_boot - lr_boot, diff=True)
+                    if pers is not None and pers_avail[in_st].any():
+                        ep_point, ep_boot = scores(fn_ens[mode], pers_avail)
+                        add(mode, 'FogNet ensemble - Persistence', ep_point - p_point, ep_boot - p_boot, pers_avail, diff=True)
 
     df = pd.DataFrame(rows)
     out = os.path.join(args.lead_dir, "bootstrap_ci.csv")
@@ -155,7 +212,7 @@ def main():
     print(f"\nDay-block bootstrap ({args.n_boot} resamples, {len(seeds)} FogNet seeds): HSS [2.5 %, 97.5 %]\n")
     for r in df[df.station == 'all'].itertuples():
         extra = f"   P(diff <= 0) = {r.p_not_better:.3f}" if r.p_not_better == r.p_not_better else ""
-        print(f"  {r.split:<11}{r.thresholds:<12}{r.quantity:<30}{r.HSS:>7.3f}  [{r.ci_low:.3f}, {r.ci_high:.3f}]{extra}")
+        print(f"  {r.split:<11}{r.thresholds:<12}{r.quantity:<40}{r.HSS:>7.3f}  [{r.ci_low:.3f}, {r.ci_high:.3f}]{extra}")
     print(f"\nSaved {out}")
 
 

@@ -1,0 +1,225 @@
+% =====================================================================================
+% IGARSS 2027 (Reykjavik, 11-16 July 2027) -- full paper skeleton
+% Submission deadline: 11 January 2027 (portal opens 10 November 2026)
+%
+% Format (IGARSS full paper; check against the 2027 Paper Kit when it is released):
+%   - at most 4 pages including figures and tables; references do NOT count; minimum 800 words
+%   - two columns, title/authors spanning both; A4 or US letter; 10-12 pt Times / Computer Modern
+%   - title in bold CAPITALS, no math in the title; no page numbers; all fonts embedded
+%   - LaTeX style: spconf.sty and IEEEbib.bst from the IGARSS LaTeX template
+%     (IGARSS2026LaTeXTemplate.zip until the 2027 kit appears) -- copy them into this folder.
+%     Without them the file still compiles, single-column, for reading drafts.
+%
+% Status: SKELETON. Numbers in \prov{...} are provisional (Run 7 = paper-faithful benchmark,
+% Run_20261013_104853, test year 2022) and will be replaced after experiment 2 (the
+% reanalysis-adapted variant). \todo{...} marks text still to be written or decided.
+% Suggested technical theme: M.2 Numerical Weather Prediction and Data Assimilation
+% (alternatives: M.1 Precipitation and Clouds; A.3 Large-scale Machine Learning).
+% =====================================================================================
+\documentclass{article}
+\IfFileExists{spconf.sty}{\usepackage{spconf}}{%
+  % Fallback when the IGARSS style file is not present (single column, drafts only)
+  \usepackage[a4paper,margin=19mm,top=25mm]{geometry}%
+  \newcommand{\name}[1]{\author{#1}}%
+  \newcommand{\address}[1]{\date{#1}}%
+  \newenvironment{keywords}{\par\noindent\textbf{Index Terms---}}{\par}%
+}
+\usepackage{amsmath,graphicx,booktabs,multirow}
+\usepackage{xcolor}
+\usepackage{url}
+
+% Drafting helpers (remove before submission)
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\prov}[1]{\textcolor{blue}{#1}}
+
+% Title: bold capitals, no math, no uncommon acronyms (IGARSS rules). Alternatives:
+%  - DEEP LEARNING FOG FORECASTING AT IRISH AIRPORTS FROM ERA5 REANALYSIS
+%  - HOW FAR AHEAD CAN REANALYSIS PREDICT FOG? A MULTISCALE 3D CNN STUDY AT IRISH AIRPORTS
+\title{FOG DIAGNOSIS AND SHORT-RANGE FORECASTING AT IRISH AIRPORTS FROM ERA5 REANALYSIS WITH A MULTISCALE 3D CONVOLUTIONAL NETWORK}
+
+% Author order must match the submission system. \todo{supervisors: confirm names, order, affiliations}
+\name{Debjit Majumder$^{1}$, \todo{Supervisor 1}$^{1}$, \todo{Supervisor 2}$^{2}$, \todo{Met \'Eireann co-author}$^{2}$}
+\address{$^{1}$\todo{School}, University College Dublin, Ireland \\
+         $^{2}$Met \'Eireann, Dublin, Ireland}
+
+\begin{document}
+\maketitle
+
+% ----------------------------------------------------------------------------------------
+\begin{abstract}
+% Target 150-180 words. Draft below follows the current (Run 7) results; update after experiment 2.
+Fog disrupts aviation, yet it forms through processes below the resolution of numerical weather
+prediction models. We evaluate FogNet, a multiscale three-dimensional convolutional network with
+attention developed for fog prediction from forecast fields, when driven instead by ERA5 reanalysis
+at and before the issue time. Inputs are 105 physics-grouped predictors on a 384\,km patch around
+Cork and Knock airports, Ireland; labels are METAR fog reports (visibility below 1\,km with a fog or
+mist code) 0, 6, 12 and 24\,h ahead. With thresholds chosen on training data only, three seeds and
+day-block bootstrap intervals on an independent test year, FogNet reaches a Heidke skill score of
+about \prov{0.40} for diagnosis and \prov{0.37}, \prov{0.22} and \prov{0.17} at 6, 12 and 24\,h
+(seed ensemble). It significantly outperforms a logistic regression on the station's own predictors
+at 6 and 12\,h and persistence at 12\,h, ties the regression at 0\,h, and ties the diurnal-cycle
+persistence baseline at 24\,h. \todo{one sentence on the reanalysis-adapted variant (experiment 2)}.
+\end{abstract}
+
+\begin{keywords}
+Fog, visibility, deep learning, ERA5 reanalysis, aviation meteorology
+\end{keywords}
+
+% ----------------------------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+% Budget: ~0.5 column.
+% (1) Problem: fog at Irish airports, costs; Cork and Knock among the foggiest stations
+%     \todo{cite Met Eireann climatology}. NWP visibility unreliable because fog processes
+%     (radiative cooling, advection, turbulence, microphysics) are sub-grid \cite{gultepe2007}.
+% (2) ML post-processing: FogNet \cite{kamangir2021fognet} uses NAM analyses and forecasts valid
+%     up to the target time plus SST, beating the HREF ensemble at a Texas coastal airport.
+% (3) Gap: how much fog predictability is contained in reanalysis fields available at the issue
+%     time alone, i.e. without forecasts of the target time? Reanalysis gives a long, homogeneous
+%     record for training and a reference for later NWP-driven models.
+% (4) Contributions (keep to 3 bullets):
+%   - FogNet re-implemented faithfully and driven by ERA5 at t-12, t-6 and t for two Irish airports;
+%   - a strict evaluation protocol: training-only thresholds, references on identical samples,
+%     several seeds and paired day-block bootstrap intervals;
+%   - skill against lead time, showing where spatial context adds skill (6--12 h) and where the
+%     diurnal cycle limits it (24 h); plus a reanalysis-adapted variant \todo{experiment 2}.
+\todo{write from the notes above}
+
+% ----------------------------------------------------------------------------------------
+\section{Data}
+\label{sec:data}
+% Budget: ~0.6 column (+ Fig. 1 shared with Sec. 3).
+\subsection{Reanalysis inputs}
+% ERA5 \cite{hersbach2020era5}, N320 (~31 km), 6-hourly, 2011-2022. 26 variables read (10 m wind,
+% 2 m temperature and dew point, surface pressure, skin temperature; T, u, v, q, w at 1000, 925,
+% 850, 700 hPa); derived predictors (RH, surface specific humidity, LCL temperature \cite{bolton1980},
+% T-Td, Td-SST, T-SST). Five physics-based groups as in the paper (wind; moisture; thermodynamic
+% profile; moisture/microphysics; sea surface), 35 predictors x 3 input times = 105 channels.
+% Station-centred 32 x 32 patches of 3.4 deg x 5.6 deg (about 384 km), nearest-neighbour regridded.
+% Predictors without an ERA5 source omitted: friction velocity, TKE, model visibility.
+\todo{write}
+
+\subsection{Fog labels}
+% METAR reports from the Iowa Environmental Mesonet archive \cite{iem_asos}. Fog: visibility < 1000 m,
+% FG/BR present-weather code (not VCFG), wind < 15 kt (Met Eireann advice); label time matched within
+% +/-30 min; missing times dropped. Optional fog-window label: fog reported within +/-3 h of the label
+% time (doubles fog cases). Splits by calendar year: training 2011-2017, 2019, 2021; validation 2018,
+% 2020; test 2022. Sample counts: Table~\ref{tab:samples} or one sentence (space permitting).
+% Provisional counts (24 h lead): training \prov{19,963 samples / 1,251 fog} (exact-time labels;
+% \prov{2,439} fog with +/-3 h labels); test \prov{2,295 / 96} (\prov{176}).
+\todo{write; decide whether the +/-3 h labels are in the paper or only mentioned}
+
+% ----------------------------------------------------------------------------------------
+\section{Method}
+\label{sec:method}
+% Budget: ~0.7 column.
+\subsection{FogNet}
+% Per group: parallel variable-wise and spatial-wise dense blocks \cite{huang2017densenet} with
+% channel and spatial attention \cite{woo2018cbam}; concatenation; multiscale dilated 3D convolutions
+% (dilations 1, 2, 3); global average pooling; dropout; two-class softmax. Group 5 bicubically
+% upsampled to 384 x 384 inside the network. Hyperparameters of the paper (lr 9e-4, L2 1e-3,
+% dropout 0.4, batch 32, early stopping patience 5). A grid search on our data found no sensitivity
+% within the paper's ranges (one sentence).
+\todo{write; an optional overview figure (end of file) can show the domain and the architecture}
+
+\subsection{Reanalysis-adapted variant}
+% \todo{experiment 2: epoch selection by validation HSS instead of validation cross-entropy;
+%  optional class-weighted loss; seed ensemble. Keep only what improves results significantly.}
+\todo{write after experiment 2}
+
+\subsection{Evaluation}
+% Decision threshold maximising HSS chosen on training data, applied unchanged to validation and
+% test (as in the paper). Scores: HSS (headline), POD, FAR, PSS \cite{jolliffe2012}. References on
+% identical samples: climatology; persistence (fog observed at issue time); logistic regression on
+% the 105 predictors at the station grid point. Three seeds: mean +/- sd of single models and the
+% seed ensemble (averaged probabilities). Uncertainty: 95% day-block bootstrap, paired for
+% differences between methods \cite{wilks2011}.
+\todo{write}
+
+% ----------------------------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+% Budget: ~1.3 columns incl. Table 1 and Fig. 2.
+% Message 1: skill decreases smoothly with lead time (Fig. 2).
+% Message 2: FogNet = logistic regression at 0 h (local state suffices for diagnosis); at 6-12 h
+%            the ensemble beats logistic regression with intervals excluding zero, and persistence
+%            at 12 h (and at 6 h with +/-3 h labels) -- spatial context pays off.
+% Message 3: at 24 h persistence (diurnal cycle) is as good as any model; persistence ~0 at 12 h.
+% Message 4: seed ensemble adds up to ~0.05 HSS; +/-3 h labels raise skill at 6-12 h.
+% Message 5: \todo{variant vs benchmark (paired differences)}.
+
+\begin{table}[t]
+\centering
+\caption{Heidke skill score on the test year 2022 (Cork and Knock pooled, exact-time labels,
+threshold from training data). FogNet: mean $\pm$ sd of three seeds, and the seed ensemble.
+\prov{Provisional values from the benchmark run}; bold: difference to the best reference with a
+95\% bootstrap interval excluding zero. \todo{add variant column after experiment 2}}
+\label{tab:results}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Method & 0\,h & 6\,h & 12\,h & 24\,h \\
+\midrule
+Climatology            & 0.000 & 0.000 & 0.000 & 0.000 \\
+Persistence            & --    & \prov{0.217} & \prov{0.046} & \prov{0.153} \\
+Logistic regression    & \prov{0.374} & \prov{0.249} & \prov{0.142} & \prov{0.135} \\
+FogNet (single model)  & \prov{0.404$\pm$0.019} & \prov{0.326$\pm$0.012} & \prov{0.205$\pm$0.051} & \prov{0.148$\pm$0.021} \\
+FogNet (ensemble)      & \prov{0.396} & \prov{\textbf{0.369}} & \prov{\textbf{0.222}} & \prov{0.171} \\
+\todo{Variant (ensemble)} & & & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+% Optional second block or sentence for the +/-3 h labels (provisional, ensemble):
+% 0 h 0.424, 6 h 0.411, 12 h 0.277, 24 h 0.150 vs logistic regression 0.421, 0.316, 0.131, 0.147.
+
+\begin{figure}[t]
+\centering
+\IfFileExists{figures/hss_vs_lead_draft.png}{%
+  \includegraphics[width=\columnwidth]{figures/hss_vs_lead_draft.png}}{%
+  \fbox{\parbox{0.9\columnwidth}{\centering\vspace{2cm}Figure placeholder\vspace{2cm}}}}
+\caption{HSS against lead time on validation (2018, 2020) and test (2022) for FogNet, logistic
+regression and persistence. \todo{redraw for the paper: test only or both panels, ensemble +
+variant, 95\% intervals as shaded bands, larger fonts}}
+\label{fig:hss}
+\end{figure}
+
+\todo{write the results text around the five messages above}
+
+% ----------------------------------------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+% Budget: ~0.4 column.
+% - Reanalysis at the issue time contains predictive information on fog up to 12 h beyond a
+%   point-based model; 24 h is bounded by the diurnal cycle without information on the target time.
+% - Implications for NWP-driven models: what forecast fields of the target time should add
+%   (comparison with the paper's NAM-driven setting).
+% - Limitations: two stations, one test year (intervals ~ +/-0.07 HSS), 6-hourly sampling, METAR
+%   label noise, ERA5 resolution (~31 km) vs fog scales.
+\todo{write}
+
+% Optional figure (only if space): domain map with the two patches + FogNet block diagram.
+% \begin{figure}[t]
+%   \centering
+%   \includegraphics[width=\columnwidth]{figures/overview.pdf}
+%   \caption{Station patches over Ireland and FogNet architecture.}
+%   \label{fig:overview}
+% \end{figure}
+
+% ----------------------------------------------------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+% Budget: ~0.2 column. 3-4 sentences: what was done, the main numbers, next step (NWP inputs:
+% UWC-W re-forecasts / DINI archive; more stations once data quality allows).
+\todo{write}
+
+% ----------------------------------------------------------------------------------------
+\section{Acknowledgements}
+% \todo{funding (e.g. Research Ireland / SFI grant number), Met Eireann, ECMWF (ERA5 via Copernicus
+% Climate Change Service), Iowa Environmental Mesonet, compute resources}
+\todo{funding and data acknowledgements}
+
+% References do not count towards the 4 pages.
+\IfFileExists{IEEEbib.bst}{\bibliographystyle{IEEEbib}}{\bibliographystyle{ieeetr}}
+\bibliography{refs}
+
+\end{document}

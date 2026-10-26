@@ -33,15 +33,29 @@ EPOCHS=50
 LEARNING_RATE=0.0009
 WEIGHT_PENALTY=0.001
 DROPOUT=0.4
-# One training run per seed, lead time and label window; results as mean +/- std over seeds.
-# With two stations each run takes roughly 1 h (4 leads x 2 windows x 3 seeds = 24 runs).
-SEEDS="1 2 3"
+# One training run per seed, lead time and label window; results as mean +/- std over seeds
+# and as the seed ensemble. With two stations each run takes about 1.4 h (24 runs: ~34 h).
+SEEDS="${SEEDS:-1 2 3}"
+# Training variant (the defaults are the paper's FogNet, the benchmark). Override when
+# launching, e.g.  SELECT_BY=val_hss CLASS_WEIGHTS=1 nohup bash run_base_case.sh ...
+#   SELECT_BY      val_loss (paper) or val_hss: epoch kept / early stopping by validation HSS
+#   CLASS_WEIGHTS  0 (paper) or 1: inverse-frequency weighted cross-entropy
+SELECT_BY="${SELECT_BY:-val_loss}"
+CLASS_WEIGHTS="${CLASS_WEIGHTS:-0}"
+VARIANT_TAG=""
+[ "$SELECT_BY" = "val_hss" ] && VARIANT_TAG="${VARIANT_TAG}_hss"
+[ "$CLASS_WEIGHTS" = "1" ] && VARIANT_TAG="${VARIANT_TAG}_cw"
+#   BENCHMARK_RUN  optional run folder to compare against at the end (compare_runs.py),
+#                  e.g. BENCHMARK_RUN=./base_case_output/Run_20261013_104853
+BENCHMARK_RUN="${BENCHMARK_RUN:-}"
+VARIANT_ARGS="--select_by $SELECT_BY"
+[ "$CLASS_WEIGHTS" = "1" ] && VARIANT_ARGS="$VARIANT_ARGS --class_weights"
 
 export PYTHONPATH="$HOME/persistent_packages:$PYTHONPATH"
 export LD_LIBRARY_PATH=/lib64:/usr/lib64:$LD_LIBRARY_PATH
 
 # --- Run folder: everything this pipeline run produces goes here ---
-RUN_ID="Run_$(date +%Y%m%d_%H%M%S)"
+RUN_ID="Run_$(date +%Y%m%d_%H%M%S)${VARIANT_TAG}"
 RUN_DIR="./base_case_output/${RUN_ID}"
 mkdir -p "$RUN_DIR"
 exec > >(tee -a "$RUN_DIR/pipeline.log") 2>&1
@@ -67,12 +81,15 @@ exec > >(tee -a "$RUN_DIR/pipeline.log") 2>&1
     echo "weight_penalty:  $WEIGHT_PENALTY"
     echo "dropout:         $DROPOUT"
     echo "seeds:           $SEEDS"
+    echo "select_by:       $SELECT_BY"
+    echo "class_weights:   $CLASS_WEIGHTS"
 } > "$RUN_DIR/run_config.txt"
 git diff > "$RUN_DIR/uncommitted.diff" 2>/dev/null || true
 
 echo "=========================================================="
 echo "    FogNet OpenShift Pipeline ($START_YEAR - $END_YEAR)"
 echo "    Stations: $STATIONS   Leads: $LEADS h   Fog windows: $FOG_WINDOWS h"
+echo "    Seeds: $SEEDS   Epoch selection: $SELECT_BY   Class weights: $CLASS_WEIGHTS"
 echo "    Run folder: $RUN_DIR"
 echo "=========================================================="
 
@@ -144,6 +161,7 @@ for W in $FOG_WINDOWS; do
                 --weight_penalty $WEIGHT_PENALTY \
                 --dropout $DROPOUT \
                 --seed $SEED \
+                $VARIANT_ARGS \
                 --force
             SEED_DIRS="$SEED_DIRS $LEAD_DIR/seed_${SEED}"
         done
@@ -167,6 +185,16 @@ done
 # 4. Skill against lead time, per label window
 echo "[STEP 4] Summarising all lead times and label windows..."
 python lead_summary.py --sweep_dir "$RUN_DIR"
+
+# 5. Paired comparison with a benchmark run (same samples, common seeds), if one is given
+if [ -n "$BENCHMARK_RUN" ]; then
+    if [ -d "$BENCHMARK_RUN" ]; then
+        echo "[STEP 5] Comparing with benchmark $BENCHMARK_RUN..."
+        python compare_runs.py --benchmark "$BENCHMARK_RUN" --variant "$RUN_DIR"
+    else
+        echo "[STEP 5] WARNING: benchmark folder $BENCHMARK_RUN not found; comparison skipped"
+    fi
+fi
 
 echo "finished:        $(date '+%Y-%m-%d %H:%M:%S %Z')" >> "$RUN_DIR/run_config.txt"
 echo "=========================================================="

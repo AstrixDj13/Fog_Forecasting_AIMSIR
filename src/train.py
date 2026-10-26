@@ -145,6 +145,10 @@ parser.add_option(      "--dropout",
 parser.add_option(      "--patience",
     help="Early stopping patience in epochs [default = %default].",
     default=5, type="int")
+parser.add_option(      "--select_by",
+    help="Criterion for keeping the best epoch and for early stopping: val_loss (paper) or val_hss "
+         "(highest validation HSS over all thresholds; not part of the FogNet paper) [default = %default].",
+    default="val_loss", choices=["val_loss", "val_hss"])
 parser.add_option(      "--class_weights",
     help="Weight the loss by inverse class frequency (not part of the FogNet paper) [default = %default].",
     default=False, action="store_true")
@@ -228,6 +232,7 @@ print("    number of filters: {}".format(filters))
 print("    dropout rate: {}".format(dropout))
 print("    early stopping patience: {}".format(patience))
 print("    class-weighted loss: {}".format(options.class_weights))
+print("    epoch selection: {}".format(options.select_by))
 print("    random seed: {}".format(seed))
 
 ###########################
@@ -348,12 +353,15 @@ print(f"Applied class weights: {weights.numpy()}")
 weights = weights.to(device)
 criterion = nn.CrossEntropyLoss(weight=weights)
 
+select_by = options.select_by
 best_val_loss = float('inf')
+best_val_hss = -float('inf')
 best_epoch = 0
 patience_counter = 0
 
 train_losses, val_losses = [], []
 train_accs, val_accs = [], []
+val_hsss = []
 learning_rates = []
 
 for epoch in range(epochs):
@@ -384,6 +392,7 @@ for epoch in range(epochs):
     val_loss = 0.0
     val_correct = 0
     val_total = 0
+    val_p_nonfog, val_labels = [], []
     with torch.no_grad():
         for inputs, labels in val_loader:
             inputs = [inp.to(device) for inp in inputs]
@@ -394,23 +403,31 @@ for epoch in range(epochs):
             _, preds = torch.max(outputs, 1)
             val_correct += (preds == labels).sum().item()
             val_total += labels.size(0)
-            
+            val_p_nonfog.append(torch.softmax(outputs, dim=1)[:, 1].cpu().numpy())
+            val_labels.append(labels.cpu().numpy())
+
     val_epoch_loss = val_loss / val_total
     val_epoch_acc = val_correct / val_total
-    
+    # Highest validation HSS over all thresholds (epoch selection only; the reported
+    # threshold is still chosen on training data after training)
+    val_epoch_hss, _ = cnn_evaluate.max_hss(np.concatenate(val_labels), np.concatenate(val_p_nonfog))
+
     train_losses.append(epoch_loss)
     train_accs.append(epoch_acc)
     val_losses.append(val_epoch_loss)
     val_accs.append(val_epoch_acc)
+    val_hsss.append(val_epoch_hss)
     learning_rates.append(optimizer.param_groups[0]['lr'])
-    
-    print(f"Epoch {epoch+1}/{epochs} - loss: {epoch_loss:.4f} - accuracy: {epoch_acc:.4f} - val_loss: {val_epoch_loss:.4f} - val_accuracy: {val_epoch_acc:.4f}")
-    
-    # Step the learning rate scheduler based on validation loss
+
+    print(f"Epoch {epoch+1}/{epochs} - loss: {epoch_loss:.4f} - accuracy: {epoch_acc:.4f} - val_loss: {val_epoch_loss:.4f} - val_accuracy: {val_epoch_acc:.4f} - val_HSS: {val_epoch_hss:.4f}")
+
+    # Step the learning rate scheduler based on validation loss (paper), whatever the selection criterion
     scheduler.step(val_epoch_loss)
-    
-    if val_epoch_loss < best_val_loss:
+
+    improved = val_epoch_loss < best_val_loss if select_by == 'val_loss' else val_epoch_hss > best_val_hss
+    if improved:
         best_val_loss = val_epoch_loss
+        best_val_hss = val_epoch_hss
         best_epoch = epoch + 1
         patience_counter = 0
         torch.save(model.state_dict(), os.path.join(subdir_name, 'best_model.pth'))
@@ -422,9 +439,10 @@ for epoch in range(epochs):
 
 pandas.DataFrame({
     'epoch': range(1, len(train_losses) + 1), 'loss': train_losses, 'val_loss': val_losses,
-    'accuracy': train_accs, 'val_accuracy': val_accs, 'learning_rate': learning_rates,
+    'accuracy': train_accs, 'val_accuracy': val_accs, 'val_HSS': val_hsss, 'learning_rate': learning_rates,
 }).to_csv(os.path.join(subdir_name, 'training_history.csv'), index=False)
-print(f"Best validation loss {best_val_loss:.4f} at epoch {best_epoch} of {len(train_losses)}")
+print(f"Kept epoch {best_epoch} of {len(train_losses)} (selected by {select_by}): "
+      f"validation loss {best_val_loss:.4f}, validation HSS {best_val_hss:.4f}")
 
 # Load best model for evaluation
 model.load_state_dict(torch.load(os.path.join(subdir_name, 'best_model.pth')))
@@ -532,7 +550,8 @@ with open(os.path.join(subdir_name, 'run_summary.json'), 'w') as fh:
     json.dump({
         'seed': seed, 'learning_rate': learningRate, 'weight_penalty': wd, 'dropout': dropout,
         'filters': filters, 'batch_size': batchSize, 'patience': patience,
-        'best_val_loss': best_val_loss, 'best_epoch': best_epoch, 'epochs_run': len(train_losses),
+        'best_val_loss': best_val_loss, 'best_val_hss': best_val_hss, 'best_epoch': best_epoch,
+        'epochs_run': len(train_losses), 'select_by': select_by, 'class_weights': bool(options.class_weights),
         'threshold': threshold, 'station_thresholds': {k: float(v) for k, v in station_thresholds.items()},
         'stations': stations, 'lead_hours': int(horizon), 'label_tag': labelTag,
         'train_years': trainYears, 'val_years': valYears, 'test_years': testYears, 'data_dir': dataDir,

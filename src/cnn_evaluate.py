@@ -220,6 +220,19 @@ def evaluate_with_training_threshold(train, val, test, metric='HSS'):
 SPLIT_NAMES = ('training', 'validation', 'testing')
 
 
+def max_hss(ytrue, p_nonfog):
+    """(highest HSS, its threshold) over the thresholds of Optimal_Thr (0 to 0.999, step 0.001;
+    last of tied maxima), vectorised. Fog (label 0) is forecast when P(non-fog) <= threshold."""
+    thresholds = np.arange(0, 1, 0.001)
+    obs = (np.asarray(ytrue) == 0)[:, None]
+    pred = np.asarray(p_nonfog)[:, None] <= thresholds[None, :]
+    a, b = (pred & obs).sum(0), (pred & ~obs).sum(0)
+    c, d = (~pred & obs).sum(0), (~pred & ~obs).sum(0)
+    hss = 2 * (a * d - b * c) / ((a + c) * (c + d) + (a + b) * (b + d) + 1e-6)
+    best = np.where(hss == hss.max())[0][-1]
+    return float(hss[best]), float(thresholds[best])
+
+
 def evaluate_with_station_thresholds(train, val, test, metric='HSS'):
     """
     Variant of evaluate_with_training_threshold with one threshold per station, each
