@@ -21,7 +21,7 @@ LEADS="0 6 12 24"
 # Fog label window in hours: 0 = fog reported within +/-30 min of the label time (paper);
 # 3 = fog reported at any time within +/-3 h. Each window has its own label folders
 # (<lead>HOURS, <lead>HOURS_W3); the input cubes are shared.
-FOG_WINDOWS="0 3"
+FOG_WINDOWS="${FOG_WINDOWS:-0 3}"
 # Months of the label time to keep (Cork fog varies little through the year, Met Eireann)
 MONTHS="all"
 # Input history: fields at t-12 h and t-6 h are stacked with those at t
@@ -38,12 +38,13 @@ DROPOUT=0.4
 SEEDS="${SEEDS:-1 2 3}"
 # Training variant (the defaults are the paper's FogNet, the benchmark). Override when
 # launching, e.g.  SELECT_BY=val_hss CLASS_WEIGHTS=1 nohup bash run_base_case.sh ...
-#   SELECT_BY      val_loss (paper) or val_hss: epoch kept / early stopping by validation HSS
+#   SELECT_BY      val_loss (paper), val_hss (epoch kept / early stopping by validation HSS)
+#                  or last (no early stopping: all EPOCHS trained, final epoch kept)
 #   CLASS_WEIGHTS  0 (paper) or 1: inverse-frequency weighted cross-entropy
 SELECT_BY="${SELECT_BY:-val_loss}"
 CLASS_WEIGHTS="${CLASS_WEIGHTS:-0}"
 VARIANT_TAG=""
-[ "$SELECT_BY" = "val_hss" ] && VARIANT_TAG="${VARIANT_TAG}_hss"
+[ "$SELECT_BY" != "val_loss" ] && VARIANT_TAG="${VARIANT_TAG}_${SELECT_BY#val_}"     # _hss or _last
 [ "$CLASS_WEIGHTS" = "1" ] && VARIANT_TAG="${VARIANT_TAG}_cw"
 #   BENCHMARK_RUN  optional run folder to compare against at the end (compare_runs.py),
 #                  e.g. BENCHMARK_RUN=./base_case_output/Run_20261013_104853

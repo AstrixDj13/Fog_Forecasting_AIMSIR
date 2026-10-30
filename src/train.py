@@ -146,9 +146,10 @@ parser.add_option(      "--patience",
     help="Early stopping patience in epochs [default = %default].",
     default=5, type="int")
 parser.add_option(      "--select_by",
-    help="Criterion for keeping the best epoch and for early stopping: val_loss (paper) or val_hss "
-         "(highest validation HSS over all thresholds; not part of the FogNet paper) [default = %default].",
-    default="val_loss", choices=["val_loss", "val_hss"])
+    help="Criterion for keeping the best epoch and for early stopping: val_loss (paper), val_hss "
+         "(highest validation HSS over all thresholds) or last (no early stopping: all epochs are "
+         "trained and the final one is kept); the last two are not part of the FogNet paper [default = %default].",
+    default="val_loss", choices=["val_loss", "val_hss", "last"])
 parser.add_option(      "--class_weights",
     help="Weight the loss by inverse class frequency (not part of the FogNet paper) [default = %default].",
     default=False, action="store_true")
@@ -424,7 +425,12 @@ for epoch in range(epochs):
     # Step the learning rate scheduler based on validation loss (paper), whatever the selection criterion
     scheduler.step(val_epoch_loss)
 
-    improved = val_epoch_loss < best_val_loss if select_by == 'val_loss' else val_epoch_hss > best_val_hss
+    if select_by == 'last':        # no early stopping: every epoch replaces the previous one
+        improved = True
+    elif select_by == 'val_loss':
+        improved = val_epoch_loss < best_val_loss
+    else:
+        improved = val_epoch_hss > best_val_hss
     if improved:
         best_val_loss = val_epoch_loss
         best_val_hss = val_epoch_hss

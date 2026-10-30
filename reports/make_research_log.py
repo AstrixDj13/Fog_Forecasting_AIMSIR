@@ -301,18 +301,99 @@ handles, labels = axes[1].get_legend_handles_labels()
 fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=7.5)
 fig.tight_layout(rect=(0, 0.13, 1, 1)); fig.savefig(os.path.join(FIG, "r7_ensemble.png"), dpi=200); plt.close(fig)
 
+# ======================= Run 8 data and figures (training variants) =======================
+R8 = {"hss": os.path.join(BO, "Run_20261026_142000_hss"), "hss_cw": os.path.join(BO, "Run_20261028_002302_hss_cw")}
+R8_NAME = {"hss": "epoch by val. HSS", "hss_cw": "epoch by val. HSS + class weights"}
+r8_cmp = {k: pd.read_csv(os.path.join(v, "comparison_vs_Run_20261013_104853.csv")) for k, v in R8.items()}
+r8_ls = {k: pd.read_csv(os.path.join(v, "lead_summary.csv")) for k, v in R8.items()}
+
+def r8cmp(k, L, w, split, quantity="ensemble", thr="global"):
+    c = r8_cmp[k]
+    return c[(c.lead == L) & (c.window == f"w{w}") & (c.split == split) & (c.quantity == quantity) & (c.thresholds == thr)].iloc[0]
+
+def r8diff(k, L, w, split, quantity="ensemble"):
+    r = r8cmp(k, L, w, split, quantity)
+    s = f"{r.difference:+.3f} [{r.ci_low:+.2f}, {r.ci_high:+.2f}]"
+    return f"<b>{s}</b>" if r.ci_low > 0 or r.ci_high < 0 else s
+
+def r8row(k, method, L, w, split, thr="global", boot=False):
+    d = r8_ls[k]
+    d = d[(d.method == method) & (d.lead == L) & (d.window == w) & (d.split == split) & (d.station == "all")
+          & d.thresholds.isin([thr, "fixed"])]
+    d = d[d.source == "bootstrap"] if boot else d[d.source != "bootstrap"]
+    return d.iloc[0] if len(d) else None
+
+def r8ensdiff(k, method, L, w, split="testing"):
+    r = r8row(k, f"FogNet ensemble - {method}", L, w, split, boot=True)
+    if r is None:
+        return "-"
+    s = f"{r.HSS_mean:+.3f} [{r.HSS_ci_low:+.2f}, {r.HSS_ci_high:+.2f}]"
+    return f"<b>{s}</b>" if r.HSS_ci_low > 0 else s
+
+r8_runs, r8_gap = {}, {}
+for k, d0 in R8.items():
+    rows, gaps = [], []
+    for d in sorted(glob.glob(os.path.join(d0, "lead_*h_w*"))):
+        for sd in sorted(glob.glob(os.path.join(d, "seed_*", ""))):
+            s = _json.load(open(os.path.join(sd, "run_summary.json")))
+            h = pd.read_csv(os.path.join(sd, "training_history.csv"))
+            rows.append({"best_epoch": s["best_epoch"], "epochs": s["epochs_run"], "threshold": s["threshold"]})
+            gaps.append(abs(int(h.epoch[h.val_loss.idxmin()]) - s["best_epoch"]))
+    r8_runs[k], r8_gap[k] = pd.DataFrame(rows), np.array(gaps)
+R8_SIG = {k: {sp: (int((c[(c.thresholds == "global") & (c.split == sp)].ci_low > 0).sum()),
+                   int((c[(c.thresholds == "global") & (c.split == sp)].ci_high < 0).sum()),
+                   len(c[(c.thresholds == "global") & (c.split == sp)])) for sp in ("validation", "testing")}
+          for k, c in r8_cmp.items()}
+
+# Differences variant minus benchmark (ensemble and single models), test and validation
+fig, axes = plt.subplots(1, 2, figsize=(9.4, 4.4), sharey=True)
+for ax, split, title in [(axes[0], "validation", "Validation (also used to choose the epoch)"), (axes[1], "testing", "Test (2022)")]:
+    labels, ypos = [], 0
+    for L in LEADS:
+        for w in WINDOWS:
+            for k, col, off in [("hss", BLUE, -0.15), ("hss_cw", RED, 0.15)]:
+                for q, mk, dy in [("ensemble", "D", -0.05), ("mean of seeds", "o", 0.05)]:
+                    r = r8cmp(k, L, w, split, q)
+                    ax.errorbar(r.difference, ypos + off + dy, xerr=[[r.difference - r.ci_low], [r.ci_high - r.difference]],
+                                fmt=mk, color=col, ms=4, capsize=2, alpha=1 if q == "ensemble" else 0.5)
+            labels.append(f"{L} h, {'exact' if w == 0 else '±3 h'}"); ypos += 1
+    ax.axvline(0, color="k", lw=0.8)
+    ax.set_yticks(range(len(labels))); ax.set_yticklabels(labels, fontsize=8); ax.invert_yaxis()
+    ax.set_xlabel("HSS difference (variant minus Run 7)"); ax.set_title(title, fontsize=9); ax.grid(alpha=0.3, axis="x")
+handles = [plt.Line2D([], [], color=BLUE, marker="s", ls="", label=R8_NAME["hss"]),
+           plt.Line2D([], [], color=RED, marker="s", ls="", label=R8_NAME["hss_cw"]),
+           plt.Line2D([], [], color="k", marker="D", ls="", label="ensemble of 3"),
+           plt.Line2D([], [], color="k", marker="o", ls="", alpha=0.5, label="single models (mean of 3)")]
+fig.legend(handles=handles, loc="lower center", ncol=4, frameon=False, fontsize=7.5)
+fig.tight_layout(rect=(0, 0.07, 1, 1)); fig.savefig(os.path.join(FIG, "r8_differences.png"), dpi=200); plt.close(fig)
+
+# Validation loss and validation HSS per epoch (epoch-by-HSS run, exact labels, 12 h)
+fig, axes = plt.subplots(1, 3, figsize=(10, 2.9))
+for ax, sd in zip(axes, (1, 2, 3)):
+    p = os.path.join(R8["hss"], "lead_12h_w0", f"seed_{sd}")
+    h = pd.read_csv(os.path.join(p, "training_history.csv")); kept = _json.load(open(os.path.join(p, "run_summary.json")))["best_epoch"]
+    ax.plot(h.epoch, h.val_loss, color=GREY, lw=1.3, label="validation loss")
+    ax.axvline(int(h.epoch[h.val_loss.idxmin()]), color=GREY, ls=":", lw=1)
+    ax2 = ax.twinx(); ax2.plot(h.epoch, h.val_HSS, color=BLUE, lw=1.3, label="validation HSS")
+    ax2.plot(kept, h.val_HSS[h.epoch == kept].iloc[0], "*", color=BLUE, ms=10)
+    ax.set_title(f"seed {sd}", fontsize=9); ax.set_xlabel("Epoch"); ax.grid(alpha=0.3)
+    ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
+    if sd == 1: ax.set_ylabel("Validation loss", color=GREY)
+    if sd == 3: ax2.set_ylabel("Validation HSS", color=BLUE)
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "r8_val_hss_curves.png"), dpi=200); plt.close(fig)
+
 # synthesis figure across all runs
-fig, ax = plt.subplots(figsize=(8.2, 3.0))
-names = ["Run 0", "Run 1", "Run 2", "Run 3", "Run 4", "Run 5", "Run 6", "Run 7"]
+fig, ax = plt.subplots(figsize=(9.0, 3.0))
+names = ["Run 0", "Run 1", "Run 2", "Run 3", "Run 4", "Run 5", "Run 6", "Run 7", "Run 8a", "Run 8b"]
 vals = [r0["testing"]["HSS"], r1["testing"]["HSS"], mean_sd(r2_runs, "testing")[0], r3["testing"]["HSS"],
         mean_sd(r4_runs, "testing")[0], r5[(24, "testing")]["HSS"][0], mean_sd(r6_runs, "testing")[0],
-        r7row("FogNet", 24, 0, "testing").HSS_mean]
+        r7row("FogNet", 24, 0, "testing").HSS_mean] + [r8row(k, "FogNet", 24, 0, "testing").HSS_mean for k in R8]
 errs = [0, 0, mean_sd(r2_runs, "testing")[1], 0, mean_sd(r4_runs, "testing")[1], r5[(24, "testing")]["HSS"][1], mean_sd(r6_runs, "testing")[1],
-        r7row("FogNet", 24, 0, "testing").HSS_std]
-ax.bar(range(8), vals, yerr=errs, capsize=3, color=[GREY] * 5 + [BLUE, BLUE, BLUE])
+        r7row("FogNet", 24, 0, "testing").HSS_std] + [r8row(k, "FogNet", 24, 0, "testing").HSS_std for k in R8]
+ax.bar(range(10), vals, yerr=errs, capsize=3, color=[GREY] * 5 + [BLUE] * 5)
 for i, v in enumerate(vals):
     ax.text(i, v + 0.012, f"{v:.3f}", ha="center", fontsize=8)
-ax.set_xticks(range(8)); ax.set_xticklabels([f"{n}\n{d}" for n, d in zip(names, ["inherited", "1 run", "5 seeds", "no regul.", "grid", "Cork/Knock/\nWaterford", "Cork/Knock/\nDublin", "Cork/\nKnock"])], fontsize=7.5)
+ax.set_xticks(range(10)); ax.set_xticklabels([f"{n}\n{d}" for n, d in zip(names, ["inherited", "1 run", "5 seeds", "no regul.", "grid", "Cork/Knock/\nWaterford", "Cork/Knock/\nDublin", "Cork/\nKnock", "epoch by\nval. HSS", "+ class\nweights"])], fontsize=7.5)
 ax.set_ylabel("Test HSS (24 h, pooled)")
 ax.set_title("Headline test HSS per run (grey: wrong region; Run 0 not comparable)", fontsize=9)
 fig.tight_layout(); fig.savefig(os.path.join(FIG, "synthesis2.png"), dpi=200); plt.close(fig)
@@ -394,12 +475,12 @@ story += [Spacer(1, 5 * cm),
           P("A research log of the FogNet baseline for fog prediction at Irish airports from ERA5 reanalysis",
             ParagraphStyle("BS", parent=B, fontSize=13, leading=17, alignment=1, textColor=colors.HexColor("#444444"))),
           Spacer(1, 1.2 * cm),
-          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 18 October 2026",
+          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 30 October 2026",
             ParagraphStyle("BA", parent=B, fontSize=11, leading=16, alignment=1)),
           Spacer(1, 2.5 * cm),
           P("Detailed edition. Part I documents the methods shared by all experiments; Part II records each training run as "
             "a chapter, in the order they were carried out; Part III draws the results together. Runs 0-4 were later found to "
-            "use the wrong geographic region (Chapter 10) and are kept as a record; Runs 5-7 hold the valid results. "
+            "use the wrong geographic region (Chapter 10) and are kept as a record; Runs 5-8 hold the valid results. "
             "Definitions of all terms are collected in Appendix E.",
             ParagraphStyle("BI", parent=B, fontSize=9.5, leading=13, alignment=1, textColor=colors.HexColor("#555555"))),
           PageBreak(), P("Contents", CH)]
@@ -455,6 +536,7 @@ story.append(table([
     ["5", "Run_20261009_131113", "9-10 Oct", "Corrected region; Cork, Knock, Waterford; 4 lead times", "<b>Valid</b>"],
     ["6", "Grid_20261010_203348", "10-11 Oct", "Hyperparameter search; Cork, Knock, Dublin; 24 h", "<b>Valid</b>"],
     ["7", "Run_20261013_104853", "13-18 Oct", "Cork and Knock; 4 lead times; exact and ±3 h labels; per-station thresholds; bootstrap intervals; seed ensemble", "<b>Valid</b>"],
+    ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "26-29 Oct", "Training variants: epoch by validation HSS; plus class weights", "<b>Valid</b>"],
 ], [1.0 * cm, 4.3 * cm, 1.7 * cm, W - 9.6 * cm, 2.6 * cm]))
 story.append(P("1.5 How to read this log", H2))
 story.append(P("Each run chapter follows the same structure: <b>motivation</b> (why the run was made), <b>configuration</b> "
@@ -595,7 +677,8 @@ story += bullets([
     "decay of 2 × L2 on convolution weights only. Paper value 0.001.",
     "<b>Dropout:</b> 0.4 on the 288 fused features (paper value for 24 h).",
     "<b>Early stopping:</b> at most 50 epochs; training stops after 5 epochs without improvement in validation loss, and the "
-    "model with the lowest validation loss is kept.",
+    "model with the lowest validation loss is kept. From Run 8 two options exist outside the paper: epoch selection and early "
+    "stopping by validation HSS, and a class-weighted loss (Chapter 14).",
     "<b>Batching:</b> training data are read one station-year at a time in random order, shuffled within each file, to keep "
     "memory bounded (memory-mapped .npy cubes).",
 ])
@@ -1240,12 +1323,166 @@ paper_notes([
     "Caveat: references must use only information available at the input time; a windowed label at the input time is not.",
 ])
 
+chapter("Run 8 - training variants: epoch selection by validation HSS and class weights "
+        "(Run_20261026_142000_hss, Run_20261028_002302_hss_cw)")
+story.append(status_box("valid", "<b>Status: valid.</b> Same data, samples, seeds and evaluation as Run 7; only the training "
+                                 "procedure differs. <b>Run 8a</b> keeps the epoch with the highest validation HSS; <b>Run 8b</b> "
+                                 "does the same with a class-weighted loss. Both are compared with Run 7 by paired bootstrap."))
+story.append(P("Motivation", H2))
+story += bullets([
+    "Run 6 showed that validation cross-entropy and validation HSS disagree, so the paper's rule of keeping the epoch with the "
+    "lowest validation loss may not keep the model that forecasts fog best.",
+    "Fog is about 6% of the training samples, so the unweighted loss is dominated by non-fog. An inverse-frequency weighted loss "
+    "is a common remedy for rare events.",
+    "These two changes define a 'reanalysis-adapted' FogNet: if they help, the variant would replace the paper-faithful model "
+    "in the IGARSS paper; if not, the paper-faithful model with the seed ensemble stays.",
+])
+story.append(P("What is new in this run", H2))
+story += bullets([
+    "<b>Epoch selection by validation HSS</b> (train.py --select_by val_hss). After every epoch the validation predictions are "
+    "scored with the highest HSS over all thresholds (the same 0-0.999 scan as the threshold rule). The epoch with the highest "
+    "value is kept, and early stopping (patience 5) uses the same criterion. This threshold serves only to rank epochs; the "
+    "reported threshold is still chosen on training data after training. The learning-rate schedule still follows validation "
+    "loss, as in the paper. Validation HSS is now logged for every epoch (training_history.csv).",
+    "<b>Class-weighted loss</b> (--class_weights): cross-entropy with class weights proportional to the inverse class frequency "
+    "in the training samples (fog 1.87, non-fog 0.13 at 24 h), normalised to sum to 2.",
+    "<b>compare_runs.py</b>: paired comparison of two sweeps on identical samples and common seeds, for single models (mean of "
+    "seeds) and ensembles, with day-block bootstrap intervals of the difference (Section 4.6).",
+])
+story.append(P("Configuration", H2))
+story += bullets([
+    "Exactly as Run 7: Cork and Knock, 2011-2022 with the same splits, lead times 0/6/12/24 h, exact-time and ±3 h labels, paper "
+    "hyperparameters, seeds 1-3 (24 models per run).",
+    "Run 8a (Run_20261026_142000_hss): --select_by val_hss. 26 October 14:20 to 28 October 00:23 UTC (34.1 h).",
+    "Run 8b (Run_20261028_002302_hss_cw): --select_by val_hss --class_weights. 28 October 00:23 to 29 October 10:10 UTC (33.8 h).",
+    "Code: git commit 8ee2a5b; launched together, comparison with Run 7 computed at the end of each run.",
+    "Before the runs, an OpenShift update had installed a different cuDNN in the system library folders, which broke "
+    "convolutions under the old library-path setting; the path is now cleared (Appendix B). A 2-epoch test confirmed the fix.",
+])
+rows = [["Split", "Exact: samples (fog)", "±3 h: samples (fog)"]]
+for split, lab in [("training", "Training"), ("validation", "Validation"), ("testing", "Test")]:
+    cells = []
+    for w in WINDOWS:
+        q8 = pd.read_csv(os.path.join(R8["hss"], f"lead_24h_w{w}", "seed_summary_stations.csv"))
+        q7 = pd.read_csv(os.path.join(R7, f"lead_24h_w{w}", "seed_summary_stations.csv"))
+        sel = lambda q: q[(q.split == split) & (q.station == "all") & (q.thresholds == "global")].iloc[0]
+        assert (sel(q8).samples_mean, sel(q8).fog_mean) == (sel(q7).samples_mean, sel(q7).fog_mean)
+        cells.append(f"{int(sel(q8).samples_mean):,} ({int(sel(q8).fog_mean):,})")
+    rows.append([lab] + cells)
+story.append(table(rows, [2.4 * cm] + [(W - 2.4 * cm) / 2] * 2))
+story.append(P("Table 14.1. Samples at 24 h lead, identical to Run 7 (checked when building this log).", CAP))
+
+story.append(P("Results - variants against the benchmark", H2))
+for split, tno, lab in [("testing", 2, "test year 2022"), ("validation", 3, "validation years 2018 and 2020")]:
+    rows = [["Lead", "Labels", "8a ensemble", "8a single models", "8b ensemble", "8b single models"]]
+    for L in LEADS:
+        for w in WINDOWS:
+            rows.append([f"{L} h" if w == 0 else "", "exact" if w == 0 else "±3 h",
+                         r8diff("hss", L, w, split), r8diff("hss", L, w, split, "mean of seeds"),
+                         r8diff("hss_cw", L, w, split), r8diff("hss_cw", L, w, split, "mean of seeds")])
+    story.append(table(rows, [1.2 * cm, 1.4 * cm] + [(W - 2.6 * cm) / 4] * 4))
+    story.append(P(f"Table 14.{tno}. HSS difference variant minus Run 7, {lab}, single threshold, with 95% paired day-block "
+                   "interval; bold: interval excludes zero." + (" The variants chose their epochs on these years, so their "
+                   "validation scores are optimistic (see Interpretation)." if split == "validation" else ""), CAP))
+story.append(figure(os.path.join(FIG, "r8_differences.png"), "Figure 14.1. The differences of Tables 14.2 and 14.3.", max_h=8.5 * cm))
+
+story.append(CondPageBreak(7 * cm))
+story.append(P("Results - pooled skill of the three training procedures", H2))
+rows = [["Lead", "Labels", "Run 7 single", "Run 7 ens.", "8a single", "8a ens.", "8b single", "8b ens."]]
+for L in LEADS:
+    for w in WINDOWS:
+        cells = [r7fn(L, w, "testing"), f3(r7ens(L, w, "testing"))]
+        for k in R8:
+            r = r8row(k, "FogNet", L, w, "testing")
+            cells += [pm(r.HSS_mean, r.HSS_std), f3(r8row(k, "FogNet ensemble", L, w, "testing", boot=True).HSS_mean)]
+        rows.append([f"{L} h" if w == 0 else "", "exact" if w == 0 else "±3 h"] + cells)
+story.append(table(rows, [1.1 * cm, 1.2 * cm] + [(W - 2.3 * cm) / 6] * 6))
+story.append(P("Table 14.4. Pooled test HSS (single threshold): single models (mean ± sd of 3 seeds) and ensembles.", CAP))
+rows = [["Lead", "Labels", "8a ens. − log. regr.", "8a ens. − persistence", "8b ens. − log. regr.", "8b ens. − persistence"]]
+for L in LEADS:
+    for w in WINDOWS:
+        rows.append([f"{L} h" if w == 0 else "", "exact" if w == 0 else "±3 h",
+                     r8ensdiff("hss", "Logistic regression", L, w), r8ensdiff("hss", "Persistence", L, w),
+                     r8ensdiff("hss_cw", "Logistic regression", L, w), r8ensdiff("hss_cw", "Persistence", L, w)])
+story.append(table(rows, [1.2 * cm, 1.4 * cm] + [(W - 2.6 * cm) / 4] * 4))
+story.append(P("Table 14.5. Variant ensembles against the references on the test year (compare Table 13.9-13.10 for Run 7).", CAP))
+
+story.append(CondPageBreak(7 * cm))
+story.append(P("Results - training behaviour", H2))
+rows = [["Run", "Kept epoch: median (range)", "Epochs trained (total)", "Same epoch as lowest val. loss", "Thresholds"]]
+r7_e = r7_runs.best_epoch
+rows.append(["Run 7 (val. loss)", f"{np.median(r7_e):g} ({r7_e.min()}-{r7_e.max()})", str(int(r7_runs.epochs.sum())), "by construction",
+             f"{r7_runs.threshold.min():.2f}-{r7_runs.threshold.max():.2f}"])
+for k, lab in [("hss", "Run 8a"), ("hss_cw", "Run 8b")]:
+    e = r8_runs[k].best_epoch
+    rows.append([lab, f"{np.median(e):g} ({e.min()}-{e.max()})", str(int(r8_runs[k].epochs.sum())),
+                 f"{(r8_gap[k] == 0).sum()} of {len(r8_gap[k])} (within 2: {(r8_gap[k] <= 2).sum()})",
+                 f"{r8_runs[k].threshold.min():.2f}-{r8_runs[k].threshold.max():.2f}"])
+story.append(table(rows, [2.6 * cm, 3.4 * cm, 2.8 * cm, 4.4 * cm, W - 13.2 * cm]))
+story.append(P("Table 14.6. Epochs kept by each rule over the 24 models of each run. For Runs 8a and 8b the epoch with the lowest "
+               "validation loss is found in the same training history (for 8b this is the weighted loss).", CAP))
+story.append(figure(os.path.join(FIG, "r8_val_hss_curves.png"), "Figure 14.2. Validation loss (grey; dotted line: its minimum) "
+                    "and validation HSS (blue; star: epoch kept) per epoch, Run 8a, 12 h, exact-time labels.", max_h=5.5 * cm))
+
+story.append(P("Interpretation", H2))
+story.append(P("No reliable improvement on the test year", H3))
+story += bullets([
+    f"Of the {R8_SIG['hss']['testing'][2]} test comparisons of Run 8a with Run 7 (4 leads × 2 label sets × single models and "
+    f"ensemble), {R8_SIG['hss']['testing'][0]} has an interval above zero and {R8_SIG['hss']['testing'][1]} below zero (0 h single "
+    "models: +0.023 with ±3 h labels, -0.040 with exact-time labels). For Run 8b, "
+    f"{R8_SIG['hss_cw']['testing'][0]} of {R8_SIG['hss_cw']['testing'][2]} is above zero (24 h ensemble, ±3 h labels, +0.034 "
+    "[+0.00, +0.07]) and none below. With 16 comparisons at the 5% level, one or two such results are expected by chance alone.",
+    "The differences scatter around zero with both signs (Run 8a: -0.040 to +0.031; Run 8b: -0.025 to +0.034) and are small "
+    "compared with the test intervals of the scores themselves (about ±0.07).",
+])
+story.append(P("Optimistic validation scores", H3))
+story += bullets([
+    f"On the validation years the variants look better ({R8_SIG['hss']['validation'][0]} of 16 intervals above zero for 8a, "
+    f"{R8_SIG['hss_cw']['validation'][0]} of 16 for 8b, e.g. 8b at 12 h, exact labels: +0.046 for single models). But these years "
+    "were used to choose the epoch by maximising exactly this score, so the gain is partly <b>selection bias</b>; it does not "
+    "carry over to the test year. Run 7 also used validation data, but for a different quantity (the loss), so its validation "
+    "HSS is less biased. Comparisons of model-selection rules must be judged on data not used for selection.",
+])
+story.append(P("Why the selection rule changed little", H3))
+story += bullets([
+    f"Validation HSS and validation loss pick the same epoch in {(r8_gap['hss'] == 0).sum()} of 24 models of Run 8a and within two "
+    f"epochs in {(r8_gap['hss'] <= 2).sum()} (Table 14.6); the median epoch kept moves from {np.median(r7_e):g} (Run 7) to "
+    f"{np.median(r8_runs['hss'].best_epoch):g} and {np.median(r8_runs['hss_cw'].best_epoch):g}. Validation HSS is noisy from epoch "
+    "to epoch (Figure 14.2), but its maximum lies near the loss minimum, so the models kept are similar.",
+    "This differs from Run 6, where the loss minimum came after 1-2 epochs; with Cork and Knock only, the loss and the HSS improve "
+    "together for several epochs, which leaves little room for a different criterion.",
+])
+story.append(P("Class weights", H3))
+story += bullets([
+    f"Class weights raise the predicted fog probabilities, so the training thresholds drop from {r7_runs.threshold.min():.2f}-"
+    f"{r7_runs.threshold.max():.2f} (Run 7) to {r8_runs['hss_cw'].threshold.min():.2f}-{r8_runs['hss_cw'].threshold.max():.2f}, "
+    "while the HSS hardly changes. This supports the paper's approach: with an HSS-optimal threshold the imbalance is already "
+    "handled at the decision stage, and reweighting the loss mainly rescales the probabilities.",
+])
+story.append(P("Robustness of the main result", H3))
+story += bullets([
+    "All three training procedures give the same picture against the references (Table 14.5 and Chapter 13): the ensembles beat "
+    "logistic regression at 12 h with both label definitions and at 6 h with ±3 h labels, beat persistence at 12 h, tie logistic "
+    "regression at 0 h, and tie persistence at 24 h. The conclusions of Run 7 do not depend on how training is tuned.",
+    "<b>Decision:</b> the paper-faithful FogNet with the seed ensemble remains the model for the IGARSS paper; the variants are "
+    "reported in one sentence as a robustness check.",
+])
+story.append(CondPageBreak(7 * cm))
+paper_notes([
+    "Selecting the epoch by validation HSS instead of validation cross-entropy, with or without a class-weighted loss, does not "
+    "change test skill significantly (paired bootstrap, 4 leads × 2 label definitions, 3 seeds).",
+    "Class weighting shifts the predicted probabilities (training thresholds 0.65-0.91 to 0.14-0.49) without changing HSS, "
+    "since the HSS-optimal threshold already accounts for the rarity of fog.",
+    "The 6-12 h advantage of FogNet over the references is robust to the training procedure.",
+    "Caveat: validation scores of a model chosen by validation HSS are optimistic; compare selection rules on independent data.",
+])
+
 # ======================= PART III =======================
 part("Part III - Synthesis", "What has been learned and what comes next")
 chapter("Synthesis and research agenda")
-story.append(figure(os.path.join(FIG, "synthesis2.png"), "Figure 14.1. Headline 24 h test HSS of each run (Run 7: exact-time labels). Only Runs 5-7 "
+story.append(figure(os.path.join(FIG, "synthesis2.png"), "Figure 15.1. Headline 24 h test HSS of each run (exact-time labels, single models). Only Runs 5-8 "
                     "describe Ireland, with different station sets.", max_h=6.5 * cm))
-story.append(P("14.1 Findings", H2))
+story.append(P("15.1 Findings", H2))
 story += bullets([
     "<b>FogNet has genuine skill from reanalysis.</b> With Cork and Knock (Run 7, exact-time labels, test 2022) HSS is 0.40 for "
     "diagnosis and 0.33, 0.21 and 0.15 at 6, 12 and 24 h, falling smoothly with lead time.",
@@ -1261,31 +1498,36 @@ story += bullets([
     "resolved better through paired intervals.",
     "<b>Ensembling the seed models helps:</b> averaging the three models' probabilities raises HSS by up to about 0.05 and "
     "makes FogNet's advantage over logistic regression at 6 and 12 h significant on the test year (Run 7 re-evaluation).",
+    "<b>Tuning the training procedure does not help:</b> epoch selection by validation HSS, with or without class weights, "
+    "leaves test skill unchanged within the intervals, and the 6-12 h advantage holds for all three procedures (Run 8).",
 ])
-story.append(P("14.2 Lessons for methodology", H2))
+story.append(P("15.2 Lessons for methodology", H2))
 story += bullets([
     "Verify data geometry before modelling (Chapter 10).",
     "Report several seeds, simple references on identical samples, and bootstrap intervals.",
     "Do not tune thresholds on test data; choose them on training data.",
     "References must use only information available at the input time (the persistence correction of Chapter 13).",
+    "Judge model-selection rules on data not used for selection: validation scores of a model chosen by validation HSS are "
+    "optimistic (Chapter 14).",
     "For rare events, cross-entropy-based model selection and accuracy are misleading; HSS-based criteria are better aligned "
     "with the goal.",
     "Make every run reproducible (seeds, saved settings, git commits, per-run folders).",
 ])
-story.append(P("14.3 Open questions", H2))
+story.append(P("15.3 Open questions", H2))
 story += bullets([
     "Can FogNet beat the diurnal-cycle baseline at 24 h, e.g. with inputs closer to the target time or features of the time of day?",
-    "Does selecting the epoch by validation HSS, or a class-weighted loss, improve the reanalysis-adapted variant?",
+    "Does early stopping itself limit skill, i.e. does training for all 50 epochs and keeping the final model change test skill?",
+    "Does more training data (1990-2010, with a fog label without present-weather codes) improve skill?",
     "How stable are the conclusions across test years (leave-one-year-out evaluation)?",
     "Which input regions and variables drive the 6-12 h skill (saliency and permutation importance)?",
     "How do these results change with NWP forecast inputs (UWC-W re-forecasts, DINI/HARMONIE archive)?",
 ])
-story.append(P("14.4 Next steps", H2))
+story.append(P("15.4 Next steps", H2))
 story += bullets([
-    "Reanalysis-adapted FogNet variant (experiment 2): the same sweep as Run 7 with the epoch kept and early stopping decided "
-    "by validation HSS (highest over thresholds; the reported threshold still comes from training data), first alone "
-    "(Run_*_hss) and then with an inverse-frequency class-weighted loss (Run_*_hss_cw); three seeds each, so that single "
-    "models and ensembles compare like for like with Run 7 (compare_runs.py, paired day-block bootstrap).",
+    "No early stopping (Run 9): all 50 epochs trained and the final model kept (--select_by last), unweighted loss, exact-time "
+    "labels, 4 leads × 3 seeds, compared with Run 7 by paired bootstrap.",
+    "More training years: check a fog label from visibility, wind and dew-point depression against the present-weather rule "
+    "on 2011-2022, then add 1990-2010 (Cork; Knock where reports exist).",
     "Explainability for the 6-12 h forecasts (composite saliency per group, permutation importance).",
     "Leave-one-year-out evaluation if computing time allows.",
     "Target: IGARSS 2027 (fog diagnosis and short-range forecasting from reanalysis, Cork and Knock); a journal paper with NWP "
@@ -1321,6 +1563,7 @@ story.append(table([
     ["METAR service outages stop the run", "Lost runs", "Retries with back-off, cached downloads (Run 1 onward)"],
     ["Station-years without reports stop the run", "Lost runs", "Recorded as 'no data' and skipped (Run 5)"],
     ["Persistence with ±3 h labels used the windowed label at the input time", "Reference saw up to 3 h of future reports", "Exact-time observation at the input time (Run 7, recomputed 15 Oct)"],
+    ["OpenShift update put a different cuDNN in /lib64, which the old library path loaded first", "Convolutions failed (CUDNN_STATUS_NOT_INITIALIZED)", "Library path cleared in the run scripts; PyTorch uses its own libraries (Run 8)"],
 ], [5.0 * cm, 4.4 * cm, W - 9.4 * cm]))
 
 appendix("C", "Fog climatology checks")
@@ -1352,6 +1595,7 @@ story.append(table([
     ["7", "Run_20261013_104853", "lead_<L>h_w<W>/ (seed_1..3/ with predictions.csv, seed_summary*.csv, reference_baselines.csv, "
      "reference_predictions.csv, bootstrap_ci.csv, ensemble_predictions.csv, ensemble_thresholds.json), lead_summary.csv, "
      "hss_vs_lead_w0/w3/windows.png"],
+    ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "as Run 7, plus comparison_vs_Run_20261013_104853.csv; training_history.csv with val_HSS per epoch"],
 ], [1.0 * cm, 4.6 * cm, W - 5.6 * cm]))
 story.append(P("Each seed folder holds best_model.pth, norm_stats.npz, run_summary.json, training_history.csv, the three "
                "skill reports, station_scores.csv (Runs 5-7; both threshold rules from Run 7), predicted probabilities (with sample identity in predictions.csv from Run 7) and figures. Each run folder holds "
@@ -1384,6 +1628,8 @@ glossary = [
      "the dependence of samples within a day."),
     ("Confidence interval (95%)", "A range that would contain the true score in 95% of repetitions of the experiment; "
      "here the 2.5 and 97.5 percentiles of the day-block bootstrap distribution."),
+    ("Class-weighted loss", "Cross-entropy in which each class is weighted by the inverse of its training frequency, so that "
+     "errors on the rare class (fog) count more."),
     ("Climatology (reference forecast)", "A constant forecast of the training fog rate; HSS 0 by construction."),
     ("Confusion matrix", "The 2×2 table of hits, false alarms, misses and correct rejections for a given threshold."),
     ("Cross-entropy (loss)", "For labels y (1 = fog) and predicted fog probabilities p: L = -(1/N) sum[ y ln p + (1 - y) ln(1 - p) ]. "
@@ -1437,6 +1683,8 @@ glossary = [
     ("Receptive field", "The region of the input that influences one output value."),
     ("Saliency map", "The magnitude of the gradient of the fog score with respect to the inputs, showing which grid points "
      "influence the prediction."),
+    ("Selection bias (validation)", "Optimism of a score computed on the data used to choose a model or epoch: "
+     "the choice favours models that happen to fit those data well, so the score overstates performance on new data."),
     ("Seed", "The number initialising random number generators; different seeds give different initial weights and data order."),
     ("SEDI", "Symmetric extremal dependence index, a score designed for rare events, reported in the skill files."),
     ("Standardisation", "Subtracting the training mean and dividing by the training standard deviation for each variable."),
