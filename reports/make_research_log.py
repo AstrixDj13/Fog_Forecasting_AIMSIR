@@ -382,18 +382,91 @@ for ax, sd in zip(axes, (1, 2, 3)):
     if sd == 3: ax2.set_ylabel("Validation HSS", color=BLUE)
 fig.tight_layout(); fig.savefig(os.path.join(FIG, "r8_val_hss_curves.png"), dpi=200); plt.close(fig)
 
+# ======================= Run 9 data and figures (no early stopping) =======================
+R9 = os.path.join(BO, "Run_20261030_185302_last")
+r9_cmp = pd.read_csv(os.path.join(R9, "comparison_vs_Run_20261013_104853.csv"))
+r9_ls = pd.read_csv(os.path.join(R9, "lead_summary.csv"))
+
+def r9diff(L, split, quantity):
+    r = r9_cmp[(r9_cmp.lead == L) & (r9_cmp.window == "w0") & (r9_cmp.split == split) & (r9_cmp.quantity == quantity)
+               & (r9_cmp.thresholds == "global")].iloc[0]
+    s = f"{r.difference:+.3f} [{r.ci_low:+.2f}, {r.ci_high:+.2f}]"
+    return (f"<b>{s}</b>" if r.ci_low > 0 or r.ci_high < 0 else s), r
+
+def r9row(method, L, split, boot=False):
+    d = r9_ls[(r9_ls.method == method) & (r9_ls.lead == L) & (r9_ls.window == 0) & (r9_ls.split == split)
+              & (r9_ls.station == "all") & r9_ls.thresholds.isin(["global", "fixed"])]
+    d = d[d.source == "bootstrap"] if boot else d[d.source != "bootstrap"]
+    return d.iloc[0] if len(d) else None
+
+def r9ensdiff(method, L, split):
+    r = r9row(f"FogNet ensemble - {method}", L, split, boot=True)
+    if r is None:
+        return "-"
+    s = f"{r.HSS_mean:+.3f} [{r.HSS_ci_low:+.2f}, {r.HSS_ci_high:+.2f}]"
+    return f"<b>{s}</b>" if r.HSS_ci_low > 0 else s
+
+def seed_split_hss(run_dir, L, split):
+    pr = pd.read_csv(os.path.join(run_dir, f"lead_{L}h_w0", "seed_summary_per_run.csv"))
+    g = pr[pr.split == split].HSS
+    return g.mean(), g.std()
+
+r9_hist = []
+for L in LEADS:
+    for sd in (1, 2, 3):
+        h9 = pd.read_csv(os.path.join(R9, f"lead_{L}h_w0", f"seed_{sd}", "training_history.csv"))
+        h7 = pd.read_csv(os.path.join(R7, f"lead_{L}h_w0", f"seed_{sd}", "training_history.csv"))
+        r9_hist.append({"lead": L, "seed": sd, "h9": h9, "h7": h7, "r7_stop": len(h7),
+                        "r9_min": int(h9.epoch[h9.val_loss.idxmin()]),
+                        "first_drop": int(h9.epoch[h9.learning_rate < 0.0009].min()),
+                        "r7_reduced": int((h7.learning_rate < 0.0009).sum()),
+                        "same_start": float(np.abs(h7.val_loss.values - h9.val_loss.values[:len(h7)]).max())})
+r9_hist = pd.DataFrame(r9_hist)
+R9_LATER_MIN = int((r9_hist.r9_min > r9_hist.r7_stop).sum())
+R7_ALL_REDUCED = sorted(set(
+    int((pd.read_csv(h).learning_rate < 0.0009).sum())
+    for h in glob.glob(os.path.join(R7, "lead_*h_w*", "seed_*", "training_history.csv"))))
+R7_N_MODELS = len(glob.glob(os.path.join(R7, "lead_*h_w*", "seed_*", "training_history.csv")))
+
+# Validation loss over 50 epochs (Run 9) with the learning rate, against Run 7 (12 h, exact labels)
+fig, axes = plt.subplots(1, 3, figsize=(10, 3.0))
+for ax, (_, r) in zip(axes, r9_hist[r9_hist.lead == 12].iterrows()):
+    ax.plot(r["h9"].epoch, r["h9"].val_loss, color=BLUE, lw=1.3, label="Run 9 (50 epochs)")
+    ax.plot(r["h7"].epoch, r["h7"].val_loss, color=ORANGE, lw=1.3, ls="--", label="Run 7 (early stopping)")
+    ax.axvline(r["r7_stop"], color=ORANGE, ls=":", lw=1)
+    ax.plot(r["r9_min"], r["h9"].val_loss.min(), "*", color=BLUE, ms=9)
+    ax2 = ax.twinx(); ax2.semilogy(r["h9"].epoch, r["h9"].learning_rate, color=GREY, lw=0.9, alpha=0.7)
+    ax2.set_ylim(1e-9, 1e-2); ax2.set_yticks([1e-8, 1e-6, 1e-4]); ax2.minorticks_off()
+    ax2.tick_params(labelsize=7, colors=GREY)
+    if r.seed == 3: ax2.set_ylabel("Learning rate (Run 9)", color=GREY)
+    ax.set_title(f"12 h, seed {r.seed}", fontsize=9); ax.set_xlabel("Epoch"); ax.grid(alpha=0.3)
+    if r.seed == 1: ax.set_ylabel("Validation loss"); ax.legend(frameon=False, fontsize=7, loc="upper right")
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "r9_curves.png"), dpi=200); plt.close(fig)
+
+# Training, validation and test HSS of single models: Run 7 vs Run 9
+fig, axes = plt.subplots(1, 3, figsize=(10, 3.0), sharey=True)
+for ax, split, title in zip(axes, ["training", "validation", "testing"], ["Training", "Validation", "Test"]):
+    for run_dir, col, lab in [(R7, ORANGE, "Run 7 (early stopping)"), (R9, BLUE, "Run 9 (50 epochs)")]:
+        ms = [seed_split_hss(run_dir, L, split) for L in LEADS]
+        ax.errorbar(LEADS, [m for m, _ in ms], yerr=[s for _, s in ms], color=col, marker="o", capsize=3, label=lab)
+    ax.set_xticks(LEADS); ax.set_xlabel("Lead time (h)"); ax.set_title(title, fontsize=9.5); ax.grid(alpha=0.3)
+axes[0].set_ylabel("HSS (single models)"); axes[0].legend(frameon=False, fontsize=7.5)
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "r9_splits.png"), dpi=200); plt.close(fig)
+
 # synthesis figure across all runs
-fig, ax = plt.subplots(figsize=(9.0, 3.0))
-names = ["Run 0", "Run 1", "Run 2", "Run 3", "Run 4", "Run 5", "Run 6", "Run 7", "Run 8a", "Run 8b"]
+fig, ax = plt.subplots(figsize=(9.6, 3.0))
+names = ["Run 0", "Run 1", "Run 2", "Run 3", "Run 4", "Run 5", "Run 6", "Run 7", "Run 8a", "Run 8b", "Run 9"]
 vals = [r0["testing"]["HSS"], r1["testing"]["HSS"], mean_sd(r2_runs, "testing")[0], r3["testing"]["HSS"],
         mean_sd(r4_runs, "testing")[0], r5[(24, "testing")]["HSS"][0], mean_sd(r6_runs, "testing")[0],
-        r7row("FogNet", 24, 0, "testing").HSS_mean] + [r8row(k, "FogNet", 24, 0, "testing").HSS_mean for k in R8]
+        r7row("FogNet", 24, 0, "testing").HSS_mean] + [r8row(k, "FogNet", 24, 0, "testing").HSS_mean for k in R8] + \
+       [r9row("FogNet", 24, "testing").HSS_mean]
 errs = [0, 0, mean_sd(r2_runs, "testing")[1], 0, mean_sd(r4_runs, "testing")[1], r5[(24, "testing")]["HSS"][1], mean_sd(r6_runs, "testing")[1],
-        r7row("FogNet", 24, 0, "testing").HSS_std] + [r8row(k, "FogNet", 24, 0, "testing").HSS_std for k in R8]
-ax.bar(range(10), vals, yerr=errs, capsize=3, color=[GREY] * 5 + [BLUE] * 5)
+        r7row("FogNet", 24, 0, "testing").HSS_std] + [r8row(k, "FogNet", 24, 0, "testing").HSS_std for k in R8] + \
+       [r9row("FogNet", 24, "testing").HSS_std]
+ax.bar(range(11), vals, yerr=errs, capsize=3, color=[GREY] * 5 + [BLUE] * 6)
 for i, v in enumerate(vals):
     ax.text(i, v + 0.012, f"{v:.3f}", ha="center", fontsize=8)
-ax.set_xticks(range(10)); ax.set_xticklabels([f"{n}\n{d}" for n, d in zip(names, ["inherited", "1 run", "5 seeds", "no regul.", "grid", "Cork/Knock/\nWaterford", "Cork/Knock/\nDublin", "Cork/\nKnock", "epoch by\nval. HSS", "+ class\nweights"])], fontsize=7.5)
+ax.set_xticks(range(11)); ax.set_xticklabels([f"{n}\n{d}" for n, d in zip(names, ["inherited", "1 run", "5 seeds", "no regul.", "grid", "Cork/Knock/\nWaterford", "Cork/Knock/\nDublin", "Cork/\nKnock", "epoch by\nval. HSS", "+ class\nweights", "no early\nstopping"])], fontsize=7)
 ax.set_ylabel("Test HSS (24 h, pooled)")
 ax.set_title("Headline test HSS per run (grey: wrong region; Run 0 not comparable)", fontsize=9)
 fig.tight_layout(); fig.savefig(os.path.join(FIG, "synthesis2.png"), dpi=200); plt.close(fig)
@@ -475,12 +548,12 @@ story += [Spacer(1, 5 * cm),
           P("A research log of the FogNet baseline for fog prediction at Irish airports from ERA5 reanalysis",
             ParagraphStyle("BS", parent=B, fontSize=13, leading=17, alignment=1, textColor=colors.HexColor("#444444"))),
           Spacer(1, 1.2 * cm),
-          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 30 October 2026",
+          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 2 November 2026",
             ParagraphStyle("BA", parent=B, fontSize=11, leading=16, alignment=1)),
           Spacer(1, 2.5 * cm),
           P("Detailed edition. Part I documents the methods shared by all experiments; Part II records each training run as "
             "a chapter, in the order they were carried out; Part III draws the results together. Runs 0-4 were later found to "
-            "use the wrong geographic region (Chapter 10) and are kept as a record; Runs 5-8 hold the valid results. "
+            "use the wrong geographic region (Chapter 10) and are kept as a record; Runs 5-9 hold the valid results. "
             "Definitions of all terms are collected in Appendix E.",
             ParagraphStyle("BI", parent=B, fontSize=9.5, leading=13, alignment=1, textColor=colors.HexColor("#555555"))),
           PageBreak(), P("Contents", CH)]
@@ -537,6 +610,7 @@ story.append(table([
     ["6", "Grid_20261010_203348", "10-11 Oct", "Hyperparameter search; Cork, Knock, Dublin; 24 h", "<b>Valid</b>"],
     ["7", "Run_20261013_104853", "13-18 Oct", "Cork and Knock; 4 lead times; exact and ±3 h labels; per-station thresholds; bootstrap intervals; seed ensemble", "<b>Valid</b>"],
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "26-29 Oct", "Training variants: epoch by validation HSS; plus class weights", "<b>Valid</b>"],
+    ["9", "Run_20261030_185302_last", "30 Oct-2 Nov", "No early stopping (50 epochs, final model); exact-time labels", "<b>Valid</b>"],
 ], [1.0 * cm, 4.3 * cm, 1.7 * cm, W - 9.6 * cm, 2.6 * cm]))
 story.append(P("1.5 How to read this log", H2))
 story.append(P("Each run chapter follows the same structure: <b>motivation</b> (why the run was made), <b>configuration</b> "
@@ -678,7 +752,9 @@ story += bullets([
     "<b>Dropout:</b> 0.4 on the 288 fused features (paper value for 24 h).",
     "<b>Early stopping:</b> at most 50 epochs; training stops after 5 epochs without improvement in validation loss, and the "
     "model with the lowest validation loss is kept. From Run 8 two options exist outside the paper: epoch selection and early "
-    "stopping by validation HSS, and a class-weighted loss (Chapter 14).",
+    "stopping by validation HSS, and a class-weighted loss (Chapter 14); from Run 9, training without early stopping "
+    "(Chapter 15). With patience 5 for stopping and 4 for the learning-rate cut, training ends in the epoch in which the cut "
+    "would take effect, so the cut never acted under loss-based early stopping (Chapter 15).",
     "<b>Batching:</b> training data are read one station-year at a time in random order, shuffled within each file, to keep "
     "memory bounded (memory-mapped .npy cubes).",
 ])
@@ -1477,12 +1553,146 @@ paper_notes([
     "Caveat: validation scores of a model chosen by validation HSS are optimistic; compare selection rules on independent data.",
 ])
 
+chapter("Run 9 - no early stopping (Run_20261030_185302_last)")
+story.append(status_box("valid", "<b>Status: valid.</b> Same data, samples, seeds and evaluation as Run 7, exact-time labels "
+                                 "only; every model is trained for all 50 epochs and the final model is kept. Compared with "
+                                 "Run 7 by paired bootstrap."))
+story.append(P("Motivation", H2))
+story += bullets([
+    "Run 8 changed which epoch is kept but not how long the model trains. Early stopping with patience 5 could end training "
+    "before the model has finished learning; this run tests that directly by removing early stopping.",
+    "Keeping the final epoch also means that no model is chosen on the validation years, so validation becomes a second, nearly "
+    "independent check alongside the test year (unlike Run 8).",
+])
+story.append(P("What is new in this run", H2))
+story += bullets([
+    "<b>No early stopping</b> (train.py --select_by last): all 50 epochs are trained and the model after epoch 50 is evaluated. "
+    "The loss is unweighted, as in the paper. The learning rate is still reduced 10-fold after 4 epochs without improvement in "
+    "validation loss (paper's dynamic learning rate), which is the only remaining use of the validation years in training.",
+    "The run script accepts the label windows at launch (FOG_WINDOWS=0 here) and tags the run folder _last.",
+])
+story.append(P("Configuration", H2))
+story += bullets([
+    "Cork and Knock, 2011-2022 with the splits of Run 7, lead times 0/6/12/24 h, exact-time labels, paper hyperparameters, "
+    "seeds 1-3: 12 models.",
+    "Code: git commit bc77f3d. 30 October 18:53 to 2 November 05:11 UTC (58.3 h; about 4.9 h per model against about 1.4 h "
+    "with early stopping).",
+])
+rows = [["Split", "Samples (fog), 24 h"]]
+for split, lab in [("training", "Training"), ("validation", "Validation"), ("testing", "Test")]:
+    q9 = pd.read_csv(os.path.join(R9, "lead_24h_w0", "seed_summary_stations.csv"))
+    q7 = pd.read_csv(os.path.join(R7, "lead_24h_w0", "seed_summary_stations.csv"))
+    sel = lambda q: q[(q.split == split) & (q.station == "all") & (q.thresholds == "global")].iloc[0]
+    assert (sel(q9).samples_mean, sel(q9).fog_mean) == (sel(q7).samples_mean, sel(q7).fog_mean)
+    rows.append([lab, f"{int(sel(q9).samples_mean):,} ({int(sel(q9).fog_mean):,})"])
+story.append(table(rows, [3.0 * cm, 5.0 * cm]))
+story.append(P("Table 15.1. Samples at 24 h lead, identical to Run 7 (checked when building this log).", CAP))
+
+story.append(P("Results - against the benchmark", H2))
+rows = [["Quantity", "Split", "0 h", "6 h", "12 h", "24 h"]]
+for q, qlab in [("mean of seeds", "Single models"), ("ensemble", "Ensemble")]:
+    for split, slab in [("validation", "Validation"), ("testing", "Test")]:
+        rows.append([qlab if split == "validation" else "", slab] + [r9diff(L, split, q)[0] for L in LEADS])
+story.append(table(rows, [2.4 * cm, 1.8 * cm] + [(W - 4.2 * cm) / 4] * 4))
+story.append(P("Table 15.2. HSS difference Run 9 minus Run 7 (exact-time labels, single threshold) with 95% paired day-block "
+               "interval; bold: interval excludes zero. Validation years were not used to choose any model in Run 9.", CAP))
+rows = [["Lead", "Run 7 train", "Run 9 train", "Run 7 val", "Run 9 val", "Run 7 test", "Run 9 test", "Run 7 ens. test",
+         "Run 9 ens. test"]]
+for L in LEADS:
+    cells = []
+    for split in ("training", "validation", "testing"):
+        for rd in (R7, R9):
+            cells.append(pm(*seed_split_hss(rd, L, split)))
+    cells += [f3(r7ens(L, 0, "testing")), f3(r9row("FogNet ensemble", L, "testing", boot=True).HSS_mean)]
+    rows.append([f"{L} h"] + cells)
+story.append(table(rows, [1.0 * cm] + [(W - 1.0 * cm - 3.6 * cm) / 6] * 6 + [1.8 * cm] * 2))
+story.append(P("Table 15.3. Pooled HSS of single models (mean ± sd of 3 seeds) on all splits, and the ensembles on the test year.", CAP))
+story.append(figure(os.path.join(FIG, "r9_splits.png"), "Figure 15.1. Single-model HSS on the three splits for Run 7 and Run 9 "
+                    "(error bars: sd over seeds).", max_h=5.5 * cm))
+rows = [["Lead", "Ens. − log. regr. (val)", "Ens. − log. regr. (test)", "Ens. − persistence (val)", "Ens. − persistence (test)"]]
+for L in LEADS:
+    rows.append([f"{L} h", r9ensdiff("Logistic regression", L, "validation"), r9ensdiff("Logistic regression", L, "testing"),
+                 r9ensdiff("Persistence", L, "validation"), r9ensdiff("Persistence", L, "testing")])
+story.append(table(rows, [1.2 * cm] + [(W - 1.2 * cm) / 4] * 4))
+story.append(P("Table 15.4. Run 9 ensemble against the references (single threshold).", CAP))
+
+story.append(CondPageBreak(7 * cm))
+story.append(P("Results - training dynamics", H2))
+story.append(figure(os.path.join(FIG, "r9_curves.png"), "Figure 15.2. Validation loss per epoch at 12 h (exact-time labels) for "
+                    "Run 9 (blue; star: lowest value) and Run 7 (orange dashed; dotted line: epoch where Run 7 stopped), with the "
+                    "learning rate of Run 9 (grey, right axis).", max_h=5.5 * cm))
+rows = [["Lead", "Seed", "Run 7 stopped after", "Run 9 lowest val. loss at", "First learning-rate cut (Run 9)",
+         "Run 7 epochs at reduced learning rate"]]
+for _, r in r9_hist.iterrows():
+    rows.append([f"{r.lead} h" if r.seed == 1 else "", str(r.seed), str(r.r7_stop), str(r.r9_min), str(r.first_drop), str(r.r7_reduced)])
+story.append(KeepTogether([
+    table(rows, [1.2 * cm, 1.1 * cm] + [(W - 2.3 * cm) / 4] * 4),
+    P("Table 15.5. Epochs per model. The training curves of Run 7 and Run 9 are not identical even with the same seed "
+      f"(validation loss differs by up to {r9_hist.same_start.max():.2f} over the epochs both ran), because some GPU "
+      "operations (3D max-pooling and bicubic upsampling gradients) are not deterministic.", CAP)]))
+
+story.append(P("Interpretation", H2))
+story.append(P("The paper's learning-rate schedule never acted in Run 7", H3))
+story += bullets([
+    f"In all {R7_N_MODELS} models of Run 7 the number of epochs trained at a reduced learning rate is "
+    f"{', '.join(str(x) for x in R7_ALL_REDUCED)}. The scheduler cuts the learning rate at the fifth epoch without improvement "
+    "(patience 4), and early stopping ends training at the fifth epoch without improvement (patience 5), so training stops in "
+    "the very epoch in which the cut would take effect. The 'dynamic learning rate' of the paper was therefore inactive in Runs "
+    "5, 6 and 7 (no model of these runs has an epoch at a reduced learning rate). In Run 8, where early stopping followed "
+    "validation HSS but the scheduler followed validation loss, the cut acted in 8 of the 24 models of each run.",
+    f"Without early stopping, the lowest validation loss is reached after the epoch at which Run 7 stopped in {R9_LATER_MIN} of "
+    f"{len(r9_hist)} models, usually after one or more learning-rate cuts (Table 15.5, Figure 15.2). Training at the reduced "
+    "learning rate fine-tunes the model further.",
+    "The paper does not state the scheduler's patience; the value 4 was our choice. This interaction is a property of our "
+    "implementation, not necessarily of the paper's.",
+])
+story.append(P("Small, consistent gain for single models", H3))
+story += bullets([
+    "All eight single-model differences (4 leads × validation and test) are positive. On validation they reach +0.049 at 12 h and "
+    "+0.025 at 24 h with intervals excluding zero; on the test year they range from +0.007 to +0.037 with every interval "
+    "including zero (Table 15.2).",
+    "Training HSS rises much more than validation and test HSS (e.g. 12 h: 0.27 to 0.38 in training, 0.25 to 0.30 in "
+    "validation, 0.21 to 0.23 in test), so the extra training partly fits the training years, but what generalises still "
+    "improves: early stopping underfitted rather than protected against overfitting. Test seed spread at 12 h falls from 0.051 "
+    "to 0.018.",
+])
+story.append(P("Little gain for the ensemble", H3))
+story += bullets([
+    "For the seed ensemble the differences are mixed and small (test: +0.043, +0.029, +0.005, -0.002 at 0, 6, 12, 24 h; only "
+    "6 h on validation excludes zero). Averaging three models already removes much of the variance that longer training reduces, "
+    "so the two improvements largely overlap.",
+])
+story.append(P("Robustness of the main result", H3))
+story += bullets([
+    "The Run 9 ensemble beats logistic regression at 6 and 12 h and persistence at 12 h on the test year, and ties both at 0 h "
+    "and 24 h (Table 15.4), as in Runs 7 and 8.",
+])
+story.append(CondPageBreak(4 * cm))
+story.append(P("Cost and decision", H3))
+story += bullets([
+    "Training to 50 epochs costs about 3.4 times the training time of Run 7 (4.9 h against about 1.4 h per model).",
+    "With one test year the gain cannot be confirmed. The paper-faithful Run 7 with the seed ensemble remains the IGARSS headline; "
+    "Run 9 is reported as a robustness check. A confirmation with the ±3 h labels, or an early-stopping patience larger than the "
+    "scheduler's (so that the reduced learning rate can act at lower cost), would decide whether to adopt it.",
+])
+story.append(CondPageBreak(7 * cm))
+paper_notes([
+    "With early-stopping patience 5 and learning-rate-scheduler patience 4, training stopped before any epoch ran at the reduced "
+    "learning rate (24 of 24 models); the scheduler patience must be smaller than the early-stopping patience minus one for the "
+    "dynamic learning rate to act.",
+    "Training all 50 epochs improves single models consistently (validation +0.01 to +0.05; test +0.01 to +0.04, not significant "
+    "with one test year) but adds little to a three-seed ensemble.",
+    "The 6-12 h advantage over the references holds without early stopping, as for all other training procedures.",
+    "Caveat: identical seeds do not reproduce identical training on GPU (non-deterministic pooling and upsampling gradients); "
+    "compare runs by paired bootstrap on several seeds, not by single models.",
+])
+
 # ======================= PART III =======================
 part("Part III - Synthesis", "What has been learned and what comes next")
 chapter("Synthesis and research agenda")
-story.append(figure(os.path.join(FIG, "synthesis2.png"), "Figure 15.1. Headline 24 h test HSS of each run (exact-time labels, single models). Only Runs 5-8 "
+story.append(figure(os.path.join(FIG, "synthesis2.png"), "Figure 16.1. Headline 24 h test HSS of each run (exact-time labels, single models). Only Runs 5-9 "
                     "describe Ireland, with different station sets.", max_h=6.5 * cm))
-story.append(P("15.1 Findings", H2))
+story.append(P("16.1 Findings", H2))
 story += bullets([
     "<b>FogNet has genuine skill from reanalysis.</b> With Cork and Knock (Run 7, exact-time labels, test 2022) HSS is 0.40 for "
     "diagnosis and 0.33, 0.21 and 0.15 at 6, 12 and 24 h, falling smoothly with lead time.",
@@ -1500,8 +1710,11 @@ story += bullets([
     "makes FogNet's advantage over logistic regression at 6 and 12 h significant on the test year (Run 7 re-evaluation).",
     "<b>Tuning the training procedure does not help:</b> epoch selection by validation HSS, with or without class weights, "
     "leaves test skill unchanged within the intervals, and the 6-12 h advantage holds for all three procedures (Run 8).",
+    "<b>Early stopping ended training too early:</b> with the chosen patiences the learning-rate cut never acted (Runs 5-7). "
+    "Training all 50 epochs improves single models slightly but consistently (not significant on one test year) and adds "
+    "little to the ensemble (Run 9).",
 ])
-story.append(P("15.2 Lessons for methodology", H2))
+story.append(P("16.2 Lessons for methodology", H2))
 story += bullets([
     "Verify data geometry before modelling (Chapter 10).",
     "Report several seeds, simple references on identical samples, and bootstrap intervals.",
@@ -1509,23 +1722,26 @@ story += bullets([
     "References must use only information available at the input time (the persistence correction of Chapter 13).",
     "Judge model-selection rules on data not used for selection: validation scores of a model chosen by validation HSS are "
     "optimistic (Chapter 14).",
+    "Check interactions between training callbacks: an early-stopping patience not larger than the scheduler patience + 1 "
+    "disables the learning-rate schedule (Chapter 15).",
     "For rare events, cross-entropy-based model selection and accuracy are misleading; HSS-based criteria are better aligned "
     "with the goal.",
     "Make every run reproducible (seeds, saved settings, git commits, per-run folders).",
 ])
-story.append(P("15.3 Open questions", H2))
+story.append(P("16.3 Open questions", H2))
 story += bullets([
     "Can FogNet beat the diurnal-cycle baseline at 24 h, e.g. with inputs closer to the target time or features of the time of day?",
-    "Does early stopping itself limit skill, i.e. does training for all 50 epochs and keeping the final model change test skill?",
+    "Is the small gain from longer training confirmed with the ±3 h labels or more test years, and can a larger early-stopping "
+    "patience obtain it at lower cost?",
     "Does more training data (1990-2010, with a fog label without present-weather codes) improve skill?",
     "How stable are the conclusions across test years (leave-one-year-out evaluation)?",
     "Which input regions and variables drive the 6-12 h skill (saliency and permutation importance)?",
     "How do these results change with NWP forecast inputs (UWC-W re-forecasts, DINI/HARMONIE archive)?",
 ])
-story.append(P("15.4 Next steps", H2))
+story.append(P("16.4 Next steps", H2))
 story += bullets([
-    "No early stopping (Run 9): all 50 epochs trained and the final model kept (--select_by last), unweighted loss, exact-time "
-    "labels, 4 leads × 3 seeds, compared with Run 7 by paired bootstrap.",
+    "Optional: confirm Run 9 with the ±3 h labels (FOG_WINDOWS=3, about 2.5 days), or train with an early-stopping patience "
+    "larger than the scheduler's so that the reduced learning rate can act.",
     "More training years: check a fog label from visibility, wind and dew-point depression against the present-weather rule "
     "on 2011-2022, then add 1990-2010 (Cork; Knock where reports exist).",
     "Explainability for the 6-12 h forecasts (composite saliency per group, permutation importance).",
@@ -1564,6 +1780,7 @@ story.append(table([
     ["Station-years without reports stop the run", "Lost runs", "Recorded as 'no data' and skipped (Run 5)"],
     ["Persistence with ±3 h labels used the windowed label at the input time", "Reference saw up to 3 h of future reports", "Exact-time observation at the input time (Run 7, recomputed 15 Oct)"],
     ["OpenShift update put a different cuDNN in /lib64, which the old library path loaded first", "Convolutions failed (CUDNN_STATUS_NOT_INITIALIZED)", "Library path cleared in the run scripts; PyTorch uses its own libraries (Run 8)"],
+    ["Early-stopping patience (5) not larger than scheduler patience (4) + 1", "Learning-rate cut never acted in Runs 5-7", "Found in Run 9; patience settings to be revisited (no change to the benchmark)"],
 ], [5.0 * cm, 4.4 * cm, W - 9.4 * cm]))
 
 appendix("C", "Fog climatology checks")
@@ -1596,6 +1813,7 @@ story.append(table([
      "reference_predictions.csv, bootstrap_ci.csv, ensemble_predictions.csv, ensemble_thresholds.json), lead_summary.csv, "
      "hss_vs_lead_w0/w3/windows.png"],
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "as Run 7, plus comparison_vs_Run_20261013_104853.csv; training_history.csv with val_HSS per epoch"],
+    ["9", "Run_20261030_185302_last", "lead_<L>h_w0/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
 ], [1.0 * cm, 4.6 * cm, W - 5.6 * cm]))
 story.append(P("Each seed folder holds best_model.pth, norm_stats.npz, run_summary.json, training_history.csv, the three "
                "skill reports, station_scores.csv (Runs 5-7; both threshold rules from Run 7), predicted probabilities (with sample identity in predictions.csv from Run 7) and figures. Each run folder holds "
@@ -1660,6 +1878,8 @@ glossary = [
     ("Label leakage", "When the label is derivable from the inputs or from information not available at forecast time, "
      "inflating skill."),
     ("Look-ahead", "Use, in a forecast or reference, of information from after the input time; it inflates skill."),
+    ("Learning-rate schedule (ReduceLROnPlateau)", "Reducing the learning rate (here 10-fold) when the validation loss "
+     "has not improved for a number of epochs (here 4), so that training continues with smaller steps."),
     ("Lead time", "The time between the inputs (t) and the predicted fog state (t + lead)."),
     ("Learning rate", "Step size of the optimiser (0.0009 here)."),
     ("Logistic regression (reference)", "A linear model of the log-odds of fog, here on FogNet's inputs at the station grid point."),
