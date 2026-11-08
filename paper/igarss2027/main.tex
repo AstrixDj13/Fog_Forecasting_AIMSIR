@@ -10,9 +10,10 @@
 %     (IGARSS2026LaTeXTemplate.zip until the 2027 kit appears) -- copy them into this folder.
 %     Without them the file still compiles, single-column, for reading drafts.
 %
-% Status: SKELETON. Numbers in \prov{...} are provisional (Run 7 = paper-faithful benchmark,
-% Run_20261013_104853, test year 2022) and will be replaced after experiment 2 (the
-% reanalysis-adapted variant). \todo{...} marks text still to be written or decided.
+% Status: SKELETON. Numbers in \prov{...} come from the paper-faithful benchmark (Run 7,
+% Run_20261013_104853, test year 2022; dew-point rule from Run_20261013_104853_re_evaluated) and
+% are final unless more test years are added. The training variants (Runs 8-10) did not improve
+% on it. \todo{...} marks text still to be written or decided.
 % Suggested technical theme: M.2 Numerical Weather Prediction and Data Assimilation
 % (alternatives: M.1 Precipitation and Clouds; A.3 Large-scale Machine Learning).
 % =====================================================================================
@@ -47,7 +48,7 @@
 
 % ----------------------------------------------------------------------------------------
 \begin{abstract}
-% Target 150-180 words. Draft below follows the current (Run 7) results; update after experiment 2.
+% Target 150-180 words. Draft follows the benchmark results (Run 7 with seed ensemble and dew-point rule).
 Fog disrupts aviation, yet it forms through processes below the resolution of numerical weather
 prediction models. We evaluate FogNet, a multiscale three-dimensional convolutional network with
 attention developed for fog prediction from forecast fields, when driven instead by ERA5 reanalysis
@@ -58,7 +59,10 @@ day-block bootstrap intervals on an independent test year, FogNet reaches a Heid
 about \prov{0.40} for diagnosis and \prov{0.37}, \prov{0.22} and \prov{0.17} at 6, 12 and 24\,h
 (seed ensemble). It significantly outperforms a logistic regression on the station's own predictors
 at 6 and 12\,h and persistence at 12\,h, ties the regression at 0\,h, and ties the diurnal-cycle
-persistence baseline at 24\,h. \todo{one sentence on the reanalysis-adapted variant (experiment 2)}.
+persistence baseline at 24\,h. A dew-point-depression rule at the station matches FogNet for
+diagnosis but loses its skill within 6--12\,h, where FogNet's margin over it is largest: spatial
+context supplies the predictability that the local state lacks. Alternative epoch selection, class
+weighting and longer training do not change test skill significantly.
 \end{abstract}
 
 \begin{keywords}
@@ -81,8 +85,9 @@ Fog, visibility, deep learning, ERA5 reanalysis, aviation meteorology
 %   - FogNet re-implemented faithfully and driven by ERA5 at t-12, t-6 and t for two Irish airports;
 %   - a strict evaluation protocol: training-only thresholds, references on identical samples,
 %     several seeds and paired day-block bootstrap intervals;
-%   - skill against lead time, showing where spatial context adds skill (6--12 h) and where the
-%     diurnal cycle limits it (24 h); plus a reanalysis-adapted variant \todo{experiment 2}.
+%   - skill against lead time against statistical and physical references (persistence, logistic
+%     regression, a dew-point rule): the local state diagnoses fog, spatial context adds skill at
+%     6--12 h, and the diurnal cycle limits it at 24 h; robust to the training procedure.
 \todo{write from the notes above}
 
 % ----------------------------------------------------------------------------------------
@@ -122,16 +127,24 @@ Fog, visibility, deep learning, ERA5 reanalysis, aviation meteorology
 % within the paper's ranges (one sentence).
 \todo{write; an optional overview figure (end of file) can show the domain and the architecture}
 
-\subsection{Reanalysis-adapted variant}
-% \todo{experiment 2: epoch selection by validation HSS instead of validation cross-entropy;
-%  optional class-weighted loss; seed ensemble. Keep only what improves results significantly.}
-\todo{write after experiment 2}
+\subsection{Robustness to the training procedure}
+% Outcome (Runs 8-10, research log Chapters 14-16): epoch selection by validation HSS, an inverse-
+% frequency class-weighted loss, and training all 50 epochs without early stopping leave test skill
+% unchanged within the bootstrap intervals; longer training slightly improves single models but not
+% the seed ensemble. The paper reports the paper-faithful FogNet with a 3-seed ensemble and gives
+% these variants one or two sentences as robustness checks (rename this subsection "Robustness to
+% the training procedure" or merge it into Evaluation).
+% Methods note: with early-stopping patience 5 and scheduler patience 4 (our choice; the paper does
+% not state it), the learning-rate cut never acts before training stops.
+\todo{write 1-2 sentences from the notes above}
 
 \subsection{Evaluation}
 % Decision threshold maximising HSS chosen on training data, applied unchanged to validation and
 % test (as in the paper). Scores: HSS (headline), POD, FAR, PSS \cite{jolliffe2012}. References on
 % identical samples: climatology; persistence (fog observed at issue time); logistic regression on
-% the 105 predictors at the station grid point. Three seeds: mean +/- sd of single models and the
+% the 105 predictors at the station grid point; a dew-point-depression rule at the station grid point
+% (fog if T2m - Td2m <= threshold and 10 m wind < 15 kt, ERA5 at the issue time; threshold from
+% training data, 0.6-0.8 K). Three seeds: mean +/- sd of single models and the
 % seed ensemble (averaged probabilities). Uncertainty: 95% day-block bootstrap, paired for
 % differences between methods \cite{wilks2011}.
 \todo{write}
@@ -145,15 +158,19 @@ Fog, visibility, deep learning, ERA5 reanalysis, aviation meteorology
 %            the ensemble beats logistic regression with intervals excluding zero, and persistence
 %            at 12 h (and at 6 h with +/-3 h labels) -- spatial context pays off.
 % Message 3: at 24 h persistence (diurnal cycle) is as good as any model; persistence ~0 at 12 h.
-% Message 4: seed ensemble adds up to ~0.05 HSS; +/-3 h labels raise skill at 6-12 h.
-% Message 5: \todo{variant vs benchmark (paired differences)}.
+% Message 4: the dew-point rule matches FogNet at 0 h (test 0.370 vs ensemble 0.396, n.s.) but
+%            collapses to 0.13 / 0.06 at 6 / 12 h; FogNet ensemble margin +0.16 to +0.25 at 6-12 h,
+%            significant with both label definitions on validation and test (largest margin found).
+% Message 5: seed ensemble adds up to ~0.05 HSS; +/-3 h labels raise skill at 6-12 h; training
+%            variants (Runs 8-10) do not change test skill significantly.
 
 \begin{table}[t]
 \centering
 \caption{Heidke skill score on the test year 2022 (Cork and Knock pooled, exact-time labels,
 threshold from training data). FogNet: mean $\pm$ sd of three seeds, and the seed ensemble.
-\prov{Provisional values from the benchmark run}; bold: difference to the best reference with a
-95\% bootstrap interval excluding zero. \todo{add variant column after experiment 2}}
+\prov{Values from the benchmark run}; bold: difference to the best reference with a
+95\% bootstrap interval excluding zero. Dew-point rule: fog if $T-T_d \le$ 0.6--0.8\,K (chosen on
+training data) and wind $<$ 15\,kt at the station grid point.}
 \label{tab:results}
 \small
 \begin{tabular}{lcccc}
@@ -162,15 +179,16 @@ Method & 0\,h & 6\,h & 12\,h & 24\,h \\
 \midrule
 Climatology            & 0.000 & 0.000 & 0.000 & 0.000 \\
 Persistence            & --    & \prov{0.217} & \prov{0.046} & \prov{0.153} \\
+Dew-point rule         & \prov{0.370} & \prov{0.126} & \prov{0.064} & \prov{0.068} \\
 Logistic regression    & \prov{0.374} & \prov{0.249} & \prov{0.142} & \prov{0.135} \\
 FogNet (single model)  & \prov{0.404$\pm$0.019} & \prov{0.326$\pm$0.012} & \prov{0.205$\pm$0.051} & \prov{0.148$\pm$0.021} \\
 FogNet (ensemble)      & \prov{0.396} & \prov{\textbf{0.369}} & \prov{\textbf{0.222}} & \prov{0.171} \\
-\todo{Variant (ensemble)} & & & & \\
 \bottomrule
 \end{tabular}
 \end{table}
 % Optional second block or sentence for the +/-3 h labels (provisional, ensemble):
-% 0 h 0.424, 6 h 0.411, 12 h 0.277, 24 h 0.150 vs logistic regression 0.421, 0.316, 0.131, 0.147.
+% 0 h 0.424, 6 h 0.411, 12 h 0.277, 24 h 0.150 vs logistic regression 0.421, 0.316, 0.131, 0.147
+% and dew-point rule 0.391, 0.220, 0.047, 0.099.
 
 \begin{figure}[t]
 \centering
@@ -191,6 +209,10 @@ variant, 95\% intervals as shaded bands, larger fonts}}
 % Budget: ~0.4 column.
 % - Reanalysis at the issue time contains predictive information on fog up to 12 h beyond a
 %   point-based model; 24 h is bounded by the diurnal cycle without information on the target time.
+% - Local state diagnoses, spatial context forecasts: saturation at the station (dew-point rule)
+%   explains the diagnostic skill, but its information decays within 6-12 h; FogNet's skill at
+%   these leads must come from the evolution of the surrounding 384 km (advection, history).
+%   \todo{support with explainability at 12 h (permutation importance by predictor group)}
 % - Implications for NWP-driven models: what forecast fields of the target time should add
 %   (comparison with the paper's NAM-driven setting).
 % - Limitations: two stations, one test year (intervals ~ +/-0.07 HSS), 6-hourly sampling, METAR

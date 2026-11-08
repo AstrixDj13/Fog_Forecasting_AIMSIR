@@ -301,6 +301,49 @@ handles, labels = axes[1].get_legend_handles_labels()
 fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=7.5)
 fig.tight_layout(rect=(0, 0.13, 1, 1)); fig.savefig(os.path.join(FIG, "r7_ensemble.png"), dpi=200); plt.close(fig)
 
+# Dew-point rule (re-evaluation of Run 7, 8 November): references recomputed in a copy of the run folder;
+# all earlier Run 7 numbers in that copy are identical (checked when building this log).
+R7RE = os.path.join(BO, "Run_20261013_104853_re_evaluated")
+r7re_ls = pd.read_csv(os.path.join(R7RE, "lead_summary.csv"))
+for _d in glob.glob(os.path.join(R7, "lead_*h_w*")):
+    _a = pd.read_csv(os.path.join(_d, "bootstrap_ci.csv"))
+    _b = pd.read_csv(os.path.join(R7RE, os.path.basename(_d), "bootstrap_ci.csv"))
+    _m = _a.merge(_b, on=["split", "station", "thresholds", "quantity"], suffixes=("_o", "_n"))
+    assert len(_m) == len(_a) and np.allclose(_m.HSS_o, _m.HSS_n) and np.allclose(_m.ci_low_o, _m.ci_low_n)
+
+def r7re(method, L, w, split, thr="global", boot=False):
+    d = r7re_ls[(r7re_ls.method == method) & (r7re_ls.lead == L) & (r7re_ls.window == w) & (r7re_ls.split == split)
+                & (r7re_ls.station == "all") & r7re_ls.thresholds.isin([thr, "fixed"])]
+    d = d[d.source == "bootstrap"] if boot else d[d.source != "bootstrap"]
+    return d.iloc[0] if len(d) else None
+
+def r7dpddiff(quantity, L, w, split):
+    r = r7re(f"{quantity} - Dew-point rule", L, w, split, boot=True)
+    s_ = f"{r.HSS_mean:+.3f} [{r.HSS_ci_low:+.2f}, {r.HSS_ci_high:+.2f}]"
+    return f"<b>{s_}</b>" if r.HSS_ci_low > 0 or r.HSS_ci_high < 0 else s_
+
+R7_DPD_K = {(L, w): _json.load(open(os.path.join(R7RE, f"lead_{L}h_w{w}", "reference_thresholds.json")))["Dew-point rule"]
+            for L in LEADS for w in WINDOWS}
+
+fig, axes = plt.subplots(1, 2, figsize=(9.4, 3.6), sharey=True)
+for ax, split, title in [(axes[0], "validation", "Validation (2018, 2020)"), (axes[1], "testing", "Test (2022)")]:
+    for w, ls in [(0, "-"), (3, "--")]:
+        lab = "exact" if w == 0 else "±3 h"
+        ax.plot(LEADS, [r7re("FogNet ensemble", L, w, split, boot=True).HSS_mean for L in LEADS], color="#123a6b", ls=ls,
+                marker="D", label=f"FogNet ensemble, {lab}")
+        ax.plot(LEADS, [r7re("Dew-point rule", L, w, split).HSS_mean for L in LEADS], color="#8e44ad", ls=ls, marker="v",
+                label=f"dew-point rule, {lab}")
+        ax.plot(LEADS, [r7re("Logistic regression", L, w, split).HSS_mean for L in LEADS], color=ORANGE, ls=ls, marker="s",
+                alpha=0.7, label=f"logistic regression, {lab}")
+        ax.plot(LEADS[1:], [r7re("Persistence", L, w, split).HSS_mean for L in LEADS[1:]], color=GREEN, ls=ls, marker="^",
+                alpha=0.7, label=f"persistence, {lab}")
+    ax.axhline(0, color="k", lw=0.6); ax.set_xticks(LEADS); ax.set_xlabel("Lead time (h)"); ax.set_title(title, fontsize=9.5)
+    ax.grid(alpha=0.3)
+axes[0].set_ylabel("HSS (pooled, single threshold)")
+handles, labels = axes[1].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=4, frameon=False, fontsize=7)
+fig.tight_layout(rect=(0, 0.14, 1, 1)); fig.savefig(os.path.join(FIG, "r7_dewpoint.png"), dpi=200); plt.close(fig)
+
 # ======================= Run 8 data and figures (training variants) =======================
 R8 = {"hss": os.path.join(BO, "Run_20261026_142000_hss"), "hss_cw": os.path.join(BO, "Run_20261028_002302_hss_cw")}
 R8_NAME = {"hss": "epoch by val. HSS", "hss_cw": "epoch by val. HSS + class weights"}
@@ -687,7 +730,7 @@ story.append(table([
     ["4", "Grid_20261007_154036", "7 Oct", "Hyperparameter search", "Wrong region"],
     ["5", "Run_20261009_131113", "9-10 Oct", "Corrected region; Cork, Knock, Waterford; 4 lead times", "<b>Valid</b>"],
     ["6", "Grid_20261010_203348", "10-11 Oct", "Hyperparameter search; Cork, Knock, Dublin; 24 h", "<b>Valid</b>"],
-    ["7", "Run_20261013_104853", "13-18 Oct", "Cork and Knock; 4 lead times; exact and ±3 h labels; per-station thresholds; bootstrap intervals; seed ensemble", "<b>Valid</b>"],
+    ["7", "Run_20261013_104853", "13-18 Oct", "Cork and Knock; 4 lead times; exact and ±3 h labels; per-station thresholds; bootstrap intervals; seed ensemble; dew-point rule", "<b>Valid</b>"],
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "26-29 Oct", "Training variants: epoch by validation HSS; plus class weights", "<b>Valid</b>"],
     ["9", "Run_20261030_185302_last", "30 Oct-2 Nov", "No early stopping (50 epochs, final model); exact-time labels", "<b>Valid</b>"],
     ["10", "Run_20261105_124700_last", "5-8 Nov", "No early stopping with ±3 h labels (confirmation of Run 9)", "<b>Valid</b>"],
@@ -864,6 +907,8 @@ story += bullets([
     "t + lead (not defined at lead 0).",
     "<b>Logistic regression:</b> FogNet's 105 inputs at the grid point at the centre of the patch (the station), standardised "
     "on training data, with the threshold chosen on training data like FogNet.",
+    "<b>Dew-point rule (from the Run 7 re-evaluation):</b> fog if the 2 m dew-point depression at the station grid point is at "
+    "most a threshold chosen on training data and the 10 m wind is below 15 kt, from ERA5 at the input time.",
     "All references are scored on exactly the same samples as FogNet.",
     "<b>Confidence intervals (from Run 7):</b> 95% day-block bootstrap intervals for each score and paired intervals for the "
     "differences FogNet minus reference, from saved per-sample predictions (Chapter 13).",
@@ -1202,7 +1247,9 @@ story.append(status_box("valid", "<b>Status: valid.</b> Corrected region; statio
                                  "exact-time and ±3 h fog labels; paper hyperparameters; three seeds. The persistence reference "
                                  "for the ±3 h labels was recomputed after a correction on 15 October (Section 'The persistence "
                                  "correction'); FogNet and logistic regression are unaffected. Re-evaluated on 18 October "
-                                 "with the seed ensemble (Section 'Re-evaluation - seed ensemble'), without retraining."))
+                                 "with the seed ensemble (Section 'Re-evaluation - seed ensemble'), and on 8 November with a dew-point "
+                                 "rule as a further reference (Section 'Re-evaluation - dew-point rule'), both without "
+                                 "retraining."))
 story.append(P("Motivation", H2))
 story += bullets([
     "<b>Station set.</b> After reviewing the data quality of Runs 5 and 6, the supervisors decided (12 October 2026) that all "
@@ -1384,6 +1431,40 @@ story.append(P("Table 13.11. Ensemble minus references on the validation years (
 story.append(figure(os.path.join(FIG, "r7_ensemble.png"), "Figure 13.7. Single models (mean ± sd over seeds), the seed "
                     "ensemble and logistic regression against lead time.", max_h=6.5 * cm))
 
+story.append(CondPageBreak(8 * cm))
+story.append(P("Re-evaluation - dew-point rule (8 November)", H2))
+story.append(P("Logistic regression and persistence are statistical references. A forecaster's physical diagnostic was added "
+               "as a third: fog is forecast when the 2 m dew-point depression T - Td at the station grid point is at most a "
+               "threshold and the 10 m wind is below 15 kt (the wind limit of the labels), both from ERA5 at the input time, "
+               "i.e. the information FogNet and logistic regression receive at that grid point. The depression threshold is "
+               "chosen on training data like every other threshold; at forecast leads the rule applies the current state to the "
+               "target time. The references of Run 7 were recomputed on 8 November in a copy of the run folder "
+               "(Run_20261013_104853_re_evaluated) without retraining; all earlier numbers are unchanged."))
+rows = [["Lead", "Exact: T - Td threshold", "Exact: test HSS", "±3 h: T - Td threshold", "±3 h: test HSS"]]
+for L in LEADS:
+    cells = [f"{L} h"]
+    for w in WINDOWS:
+        t = R7_DPD_K[(L, w)]
+        cells += [f"{t['depression_K_global']:.2f} K (Cork {t['depression_K_per_station']['EICK']:.2f}, "
+                  f"Knock {t['depression_K_per_station']['EIKN']:.2f})", f3(r7re("Dew-point rule", L, w, "testing").HSS_mean)]
+    rows.append(cells)
+story.append(table(rows, [1.2 * cm, (W - 1.2 * cm) * 0.32, (W - 1.2 * cm) * 0.18, (W - 1.2 * cm) * 0.32, (W - 1.2 * cm) * 0.18]))
+story.append(P("Table 13.12. Dew-point depression thresholds chosen on training data (single threshold; per-station values in "
+               "brackets) and the rule's pooled test HSS.", CAP))
+rows = [["Lead", "Labels", "Dew-point rule", "Log. regr.", "Persistence", "FogNet ens.", "Ens. − rule (val)", "Ens. − rule (test)"]]
+for L in LEADS:
+    for w in WINDOWS:
+        pe = r7re("Persistence", L, w, "testing")
+        rows.append([f"{L} h" if w == 0 else "", "exact" if w == 0 else "±3 h",
+                     f3(r7re("Dew-point rule", L, w, "testing").HSS_mean), f3(r7re("Logistic regression", L, w, "testing").HSS_mean),
+                     "-" if pe is None else f3(pe.HSS_mean), f3(r7re("FogNet ensemble", L, w, "testing", boot=True).HSS_mean),
+                     r7dpddiff("FogNet ensemble", L, w, "validation"), r7dpddiff("FogNet ensemble", L, w, "testing")])
+story.append(table(rows, [1.0 * cm, 1.2 * cm] + [(W - 2.2 * cm - 2 * 3.4 * cm) / 4] * 4 + [3.4 * cm, 3.4 * cm]))
+story.append(P("Table 13.13. Test HSS of the dew-point rule, the other references and the FogNet ensemble, and the ensemble's "
+               "margin over the rule with 95% paired bootstrap intervals (bold: excludes zero).", CAP))
+story.append(figure(os.path.join(FIG, "r7_dewpoint.png"), "Figure 13.8. The dew-point rule against lead time, with the FogNet "
+                    "ensemble, logistic regression and persistence.", max_h=6.8 * cm))
+
 story.append(P("Interpretation", H2))
 story.append(P("Station set", H3))
 story += bullets([
@@ -1454,6 +1535,22 @@ story += bullets([
     "Both views are reported: the mean ± sd of single models shows how stable training is; the ensemble is the best forecast "
     "available from the trained models. Comparisons between runs must use ensembles of the same size.",
 ])
+story.append(P("Dew-point rule", H3))
+story += bullets([
+    "The thresholds chosen on training data are physically sensible: T - Td at most 0.6-0.8 K with exact-time labels (up to "
+    "1.1 K with ±3 h labels at 24 h), i.e. near saturation at the station, the textbook condition for fog.",
+    "For diagnosis the rule captures most of the skill: test HSS 0.370 (exact) against 0.374 for logistic regression and 0.396 "
+    "for the FogNet ensemble; the ensemble's margin is not significant on test (+0.026 [-0.07, +0.13]) but is on validation "
+    "(+0.101 [+0.05, +0.16]; ±3 h labels +0.059 [+0.02, +0.10]).",
+    "The rule's skill vanishes with lead time (exact labels: 0.126 at 6 h, 0.064 at 12 h, 0.068 at 24 h), because the present "
+    "saturation state says little about the state 6-24 h later. The FogNet ensemble keeps 0.37 and 0.22 at 6 and 12 h; its "
+    "margin over the rule (+0.16 to +0.25) excludes zero with both label definitions on validation and test, the largest and "
+    "clearest margin in the study.",
+    "At 24 h the ensemble beats the rule with exact-time labels (test +0.104 [+0.02, +0.18]) but not with ±3 h labels; "
+    "persistence, which follows the diurnal cycle, remains the stronger 24 h reference.",
+    "Interpretation: the local state at the station is sufficient to diagnose fog, but forecasting it needs information on how "
+    "that state will evolve, which FogNet draws from the 384 km patch and the input history.",
+])
 story.append(CondPageBreak(5 * cm))
 story.append(P("Uncertainty", H3))
 story += bullets([
@@ -1476,6 +1573,9 @@ paper_notes([
     "An ensemble of the three seed models (probabilities averaged, threshold from training data) raises HSS by up to about "
     "0.05 and makes the 6-12 h advantage over logistic regression significant on test with both label definitions "
     "(e.g. 6 h, exact labels: 0.369 vs 0.249).",
+    "A dew-point-depression rule at the station (fog if T - Td <= 0.6 K and wind < 15 kt, threshold from training data) "
+    "matches FogNet for diagnosis (test HSS 0.37 vs 0.40) but its skill vanishes within 6-12 h (0.13, 0.06), where the FogNet "
+    "ensemble retains 0.37 and 0.22: spatial context supplies the predictability the local state lacks.",
     "Caveat: references must use only information available at the input time; a windowed label at the input time is not.",
 ])
 
@@ -1915,6 +2015,9 @@ story += bullets([
     "learning-rate cut never acted (Runs 5-7). Training all 50 epochs improves single models slightly and consistently with "
     "both label definitions (Runs 9 and 10), but not the three-seed ensemble.",
     "<b>The 12 h advantage is the most robust result:</b> it holds for every training procedure and both label definitions.",
+    "<b>Local state diagnoses, spatial context forecasts:</b> a dew-point-depression rule at the station matches FogNet for "
+    "diagnosis but loses its skill within 6-12 h, where FogNet's margin over it is the largest in the study (Run 7 "
+    "re-evaluation).",
 ])
 story.append(P("17.2 Lessons for methodology", H2))
 story += bullets([
@@ -2011,7 +2114,7 @@ story.append(table([
     ["6", "Grid_20261010_203348", "stage1/ (14 runs), stage2/, grid_summary*.csv, seed_summary*.csv, reference_baselines.csv"],
     ["7", "Run_20261013_104853", "lead_<L>h_w<W>/ (seed_1..3/ with predictions.csv, seed_summary*.csv, reference_baselines.csv, "
      "reference_predictions.csv, bootstrap_ci.csv, ensemble_predictions.csv, ensemble_thresholds.json), lead_summary.csv, "
-     "hss_vs_lead_w0/w3/windows.png"],
+     "hss_vs_lead_w0/w3/windows.png; with the dew-point rule: Run_20261013_104853_re_evaluated/"],
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "as Run 7, plus comparison_vs_Run_20261013_104853.csv; training_history.csv with val_HSS per epoch"],
     ["9", "Run_20261030_185302_last", "lead_<L>h_w0/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
     ["10", "Run_20261105_124700_last", "lead_<L>h_w3/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
@@ -2054,6 +2157,8 @@ glossary = [
     ("Cross-entropy (loss)", "For labels y (1 = fog) and predicted fog probabilities p: L = -(1/N) sum[ y ln p + (1 - y) ln(1 - p) ]. "
      "It penalises confident wrong predictions and is the training objective. 'Validation loss' is the cross-entropy on validation data."),
     ("CSI (critical success index)", "a / (a + b + c): hits relative to all fog forecasts or observations; ignores correct rejections."),
+    ("Dew-point depression (T - Td)", "Difference between air temperature and dew point at 2 m; near 0 K the air is "
+     "saturated, a necessary condition for fog. The basis of the dew-point rule reference."),
     ("Dense block", "A stack of layers in which each layer receives the outputs of all previous layers (DenseNet)."),
     ("Diagnosis vs forecast", "Lead 0 estimates fog at the time of the inputs (diagnosis); leads above 0 predict a future time (forecast)."),
     ("Dilated convolution", "A convolution whose kernel taps are spaced (dilation d), enlarging the receptive field without more weights."),
