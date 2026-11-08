@@ -11,8 +11,11 @@ the training samples and applied unchanged to validation and test (paper Section
   Logistic regression  FogNet's input predictors (all groups and input times) at the
                        grid point at the centre of each station patch, standardised on
                        the training samples
+  Dew-point rule       the forecaster's diagnostic at the station grid point at the input
+                       time: fog if the 2 m dew-point depression T - Td is at most a
+                       threshold (chosen on training data) and the 10 m wind is below 15 kt
 
-Scores are reported pooled over stations and per station. Logistic regression is scored
+Scores are reported pooled over stations and per station. Logistic regression and the dew-point rule are scored
 with one training threshold for all stations (thresholds = global, as in the paper) and
 with one training threshold per station (thresholds = per_station); persistence is a
 yes/no forecast and needs no threshold (thresholds = fixed).
@@ -47,17 +50,51 @@ def as_probs(p_nonfog):
     return np.c_[1.0 - p_nonfog, p_nonfog]
 
 
+def centre_group(group_files, rows):
+    """One group's predictors at the patch-centre grid point: (samples, depth)."""
+    parts = []
+    for path, r in zip(group_files, rows):
+        cube = load_cube(path)
+        row_c, col_c = cube.shape[1] // 2, cube.shape[2] // 2
+        parts.append(np.asarray(cube[r][:, row_c, col_c, :]))
+    return np.concatenate(parts)
+
+
 def centre_features(files, rows):
     """All predictors of every group at the patch-centre grid point: (samples, features)."""
-    per_group = []
-    for group_files in files:
-        parts = []
-        for path, r in zip(group_files, rows):
-            cube = load_cube(path)
-            row_c, col_c = cube.shape[1] // 2, cube.shape[2] // 2
-            parts.append(np.asarray(cube[r][:, row_c, col_c, :]))
-        per_group.append(np.concatenate(parts))
-    return np.concatenate(per_group, axis=1)
+    return np.concatenate([centre_group(group_files, rows) for group_files in files], axis=1)
+
+
+# Variables per input time of the groups used by the dew-point rule, in the cube order of
+# prepare_base_case_data.PHYSICAL_GROUPS. Each group stacks these at every input time,
+# oldest first, so the values at the input time t are the last block of the depth axis.
+G1_VARS = ['u10', 'u1000', 'u925', 'u850', 'u700', 'v10', 'v1000', 'v925', 'v850', 'v700']
+G4_VARS = ['q2m', 'tmp_dpt', 'tlcl', 'w1000', 'w925', 'w850', 'w700']
+FOG_MAX_WIND_MS = 15 * 0.514444      # 15 kt, the wind limit of the fog labels
+
+
+def dewpoint_rule_score(files, rows):
+    """
+    Dew-point depression rule at the station grid point at the input time t: fog is
+    forecast where T2m - Td2m is small and the 10 m wind is below 15 kt.
+    Returned as a pseudo-probability of non-fog, P = 1 - exp(-(T2m - Td2m) / 2 K), set to 1
+    where the wind is 15 kt or more, so that the usual training-data threshold scan on P
+    chooses the depression threshold (P <= p  <=>  T2m - Td2m <= -2 ln(1 - p) K).
+    Also returns the depression (K) and the wind speed (m/s).
+    """
+    g1, g4 = centre_group(files[0], rows), centre_group(files[3], rows)
+    if g1.shape[1] % len(G1_VARS) or g4.shape[1] % len(G4_VARS):
+        raise ValueError("Unexpected cube depth: group variables do not match prepare_base_case_data.PHYSICAL_GROUPS")
+    t1, t4 = g1.shape[1] - len(G1_VARS), g4.shape[1] - len(G4_VARS)      # start of the block at time t
+    wind = np.hypot(g1[:, t1 + G1_VARS.index('u10')], g1[:, t1 + G1_VARS.index('v10')])
+    depression = np.maximum(g4[:, t4 + G4_VARS.index('tmp_dpt')], 0.0)
+    p_nonfog = np.where(wind < FOG_MAX_WIND_MS, 1.0 - np.exp(-depression / 2.0), 1.0)
+    return p_nonfog, depression, wind
+
+
+def depression_threshold(p):
+    """The T2m - Td2m threshold (K) corresponding to a threshold p on the pseudo-probability."""
+    return float(-2.0 * np.log(1.0 - min(p, 0.999999)))
 
 
 def main():
@@ -146,6 +183,22 @@ def main():
     for s in SPLITS:
         predictions[s]['LR_P_nonfog'] = probs[s][:, 1]
     thresholds['Logistic regression'] = {'global': float(g_thr), 'per_station': {k: float(v) for k, v in s_thr.items()}}
+
+    # Dew-point depression rule at the station grid point at the input time
+    dpd = {s: dewpoint_rule_score(data[s][0], data[s][1]) for s in SPLITS}
+    dpd_rows, g_thr, s_thr = cnn_evaluate.station_score_table(
+        {s: (labels[s], as_probs(dpd[s][0]), station_of[s]) for s in SPLITS})
+    note = (f"fog if T2m - Td2m <= {depression_threshold(g_thr):.2f} K (training) and 10 m wind < 15 kt, "
+            "station grid point at the input time")
+    rows += [{'method': 'Dew-point rule', 'note': note, **r} for r in dpd_rows]
+    for s in SPLITS:
+        predictions[s]['DPD_P_nonfog'] = dpd[s][0]
+    thresholds['Dew-point rule'] = {
+        'global': float(g_thr), 'per_station': {k: float(v) for k, v in s_thr.items()},
+        'depression_K_global': depression_threshold(g_thr),
+        'depression_K_per_station': {k: depression_threshold(v) for k, v in s_thr.items()}}
+    print(f"Dew-point rule: {note}; per station " + ", ".join(
+        f"{k} {depression_threshold(v):.2f} K" for k, v in s_thr.items()))
 
     df = pd.DataFrame(rows)
     print(f"\nReference forecasts ({lead} h lead{', labels ' + tag if tag else ''}, thresholds chosen on training data)\n")

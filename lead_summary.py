@@ -32,9 +32,9 @@ import pandas as pd
 plt.rcParams.update({'font.size': 9})
 
 SCORES = ['HSS', 'PSS', 'POD', 'FAR']
-METHODS = ['FogNet', 'FogNet ensemble', 'Logistic regression', 'Persistence', 'Climatology']
-DIFFS = ['FogNet - Logistic regression', 'FogNet - Persistence',
-         'FogNet ensemble - Logistic regression', 'FogNet ensemble - Persistence']
+METHODS = ['FogNet', 'FogNet ensemble', 'Logistic regression', 'Dew-point rule', 'Persistence', 'Climatology']
+DIFFS = ['FogNet - Logistic regression', 'FogNet - Persistence', 'FogNet - Dew-point rule',
+         'FogNet ensemble - Logistic regression', 'FogNet ensemble - Persistence', 'FogNet ensemble - Dew-point rule']
 MODES = ['global', 'per_station']
 
 
@@ -127,7 +127,8 @@ def main():
                         if r is None:
                             cells.append("-")
                             continue
-                        cell = f"{r.HSS_mean:.3f}" + (f" +/- {r.HSS_std:.3f}" if m == 'FogNet' and r.HSS_std == r.HSS_std else "")
+                        sd = r.get('HSS_std', float('nan'))
+                        cell = f"{r.HSS_mean:.3f}" + (f" +/- {sd:.3f}" if m == 'FogNet' and sd == sd else "")
                         ci = lookup(df, m, mode, split, l, w, source=True)
                         if ci is not None:
                             cell += f" [{ci.HSS_ci_low:.2f},{ci.HSS_ci_high:.2f}]"
@@ -140,19 +141,20 @@ def main():
                         cells.append("-" if ci is None else
                                      f"{ci.HSS_mean:+.3f} [{ci.HSS_ci_low:+.2f},{ci.HSS_ci_high:+.2f}]")
                     if any(c != "-" for c in cells):
-                        name = diff.replace('Logistic regression', 'LR').replace('Persistence', 'Pers.')
+                        name = (diff.replace('Logistic regression', 'LR').replace('Persistence', 'Pers.')
+                                .replace('Dew-point rule', 'DPD').replace('FogNet ensemble', 'FogNet ens.'))
                         print(f"  {name:<21}" + "".join(f"{c:>30}" for c in cells))
 
     # Figure per label window: HSS against lead time, both threshold rules
     style = {'FogNet': ('#2a6fb0', 'o'), 'FogNet ensemble': ('#123a6b', 'D'), 'Logistic regression': ('#e08a2c', 's'),
-             'Persistence': ('#3c9a5f', '^')}
+             'Dew-point rule': ('#8e44ad', 'v'), 'Persistence': ('#3c9a5f', '^')}
     outputs = [out_csv]
     for w in windows:
         fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.4), sharey=True)
         for ax, split, title in [(axes[0], 'validation', 'Validation'), (axes[1], 'testing', 'Test')]:
             for m, (c, mk) in style.items():
                 for mode, ls, alpha in [('global', '-', 1.0), ('per_station', '--', 0.6)]:
-                    if m in ('Persistence', 'FogNet ensemble') and mode == 'per_station':
+                    if m in ('Persistence', 'FogNet ensemble', 'Dew-point rule') and mode == 'per_station':
                         continue
                     pts = [(l, lookup(df, m, mode, split, l, w)) for l in leads]
                     pts = [(l, r) for l, r in pts if r is not None]
@@ -160,9 +162,9 @@ def main():
                         continue
                     x = [l for l, _ in pts]
                     y = [r.HSS_mean for _, r in pts]
-                    name = m if m in ('Persistence', 'FogNet ensemble') else f"{m} ({'one threshold' if mode == 'global' else 'per-station thr.'})"
+                    name = m if m in ('Persistence', 'FogNet ensemble', 'Dew-point rule') else f"{m} ({'one threshold' if mode == 'global' else 'per-station thr.'})"
                     if m == 'FogNet':
-                        yerr = [r.HSS_std if r.HSS_std == r.HSS_std else 0 for _, r in pts]
+                        yerr = [r.get('HSS_std', 0) if r.get('HSS_std', 0) == r.get('HSS_std', 0) else 0 for _, r in pts]
                         ax.errorbar(x, y, yerr=yerr, color=c, marker=mk, ls=ls, alpha=alpha, capsize=3, label=name)
                     else:
                         ax.plot(x, y, color=c, marker=mk, ls=':' if m == 'Persistence' else ls, alpha=alpha, label=name)

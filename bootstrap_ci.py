@@ -10,6 +10,7 @@ from the saved per-sample predictions; nothing is retrained or re-thresholded.
                        chosen on its training samples like every other forecast; saved as
                        ensemble_predictions.csv and ensemble_thresholds.json
   Logistic regression  reference_predictions.csv + reference_thresholds.json
+  Dew-point rule       reference_predictions.csv + reference_thresholds.json (if present)
   Persistence          reference_predictions.csv (yes/no forecast)
 
 Each forecast is scored with the thresholds chosen on training data: one for all
@@ -151,6 +152,10 @@ def main():
         if ref is not None and 'LR_P_nonfog' in ref:
             t = ref_thr['Logistic regression']
             lr = decide(aligned(ref, 'LR_P_nonfog'), t['global'], t['per_station'])
+        dpd = None
+        if ref is not None and 'DPD_P_nonfog' in ref:
+            t = ref_thr['Dew-point rule']
+            dpd = decide(aligned(ref, 'DPD_P_nonfog'), t['global'], t['per_station'])
         pers_avail = np.zeros(len(base), bool)
         if ref is not None and 'Persistence_P_nonfog' in ref:
             p = aligned(ref, 'Persistence_P_nonfog')
@@ -205,6 +210,12 @@ def main():
                     if pers is not None and pers_avail[in_st].any():
                         ep_point, ep_boot = scores(fn_ens[mode], pers_avail)
                         add(mode, 'FogNet ensemble - Persistence', ep_point - p_point, ep_boot - p_boot, pers_avail, diff=True)
+                if dpd is not None:
+                    d_point, d_boot = scores(dpd[mode])
+                    add(mode, 'Dew-point rule', d_point, d_boot)
+                    add(mode, 'FogNet - Dew-point rule', fn_point - d_point, fn_boot - d_boot, diff=True)
+                    if fn_ens is not None:
+                        add(mode, 'FogNet ensemble - Dew-point rule', e_point - d_point, e_boot - d_boot, diff=True)
 
     df = pd.DataFrame(rows)
     out = os.path.join(args.lead_dir, "bootstrap_ci.csv")
