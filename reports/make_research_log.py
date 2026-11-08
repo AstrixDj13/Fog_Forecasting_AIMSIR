@@ -453,6 +453,85 @@ for ax, split, title in zip(axes, ["training", "validation", "testing"], ["Train
 axes[0].set_ylabel("HSS (single models)"); axes[0].legend(frameon=False, fontsize=7.5)
 fig.tight_layout(); fig.savefig(os.path.join(FIG, "r9_splits.png"), dpi=200); plt.close(fig)
 
+# ======================= Run 10 data and figures (no early stopping, +/-3 h labels) =======================
+R10 = os.path.join(BO, "Run_20261105_124700_last")
+PURPLE_C = "#7d3c98"
+r10_cmp = pd.read_csv(os.path.join(R10, "comparison_vs_Run_20261013_104853.csv"))
+r10_ls = pd.read_csv(os.path.join(R10, "lead_summary.csv"))
+NOES = {0: (R9, r9_cmp), 3: (R10, r10_cmp)}          # no-early-stopping runs per label window
+
+def noes_cmp(w, L, split, quantity):
+    c = NOES[w][1]
+    return c[(c.lead == L) & (c.window == f"w{w}") & (c.split == split) & (c.quantity == quantity)
+             & (c.thresholds == "global")].iloc[0]
+
+def noes_diff(w, L, split, quantity):
+    r = noes_cmp(w, L, split, quantity)
+    s = f"{r.difference:+.3f} [{r.ci_low:+.2f}, {r.ci_high:+.2f}]"
+    return f"<b>{s}</b>" if r.ci_low > 0 or r.ci_high < 0 else s
+
+def r10row(method, L, split, boot=False):
+    d = r10_ls[(r10_ls.method == method) & (r10_ls.lead == L) & (r10_ls.window == 3) & (r10_ls.split == split)
+               & (r10_ls.station == "all") & r10_ls.thresholds.isin(["global", "fixed"])]
+    d = d[d.source == "bootstrap"] if boot else d[d.source != "bootstrap"]
+    return d.iloc[0] if len(d) else None
+
+def r10ensdiff(method, L, split):
+    r = r10row(f"FogNet ensemble - {method}", L, split, boot=True)
+    if r is None:
+        return "-"
+    s = f"{r.HSS_mean:+.3f} [{r.HSS_ci_low:+.2f}, {r.HSS_ci_high:+.2f}]"
+    return f"<b>{s}</b>" if r.HSS_ci_low > 0 else s
+
+def seed_split_hss_w(run_dir, L, w, split):
+    pr = pd.read_csv(os.path.join(run_dir, f"lead_{L}h_w{w}", "seed_summary_per_run.csv"))
+    g = pr[pr.split == split].HSS
+    return g.mean(), g.std()
+
+NOES_SIGNS = {}
+for w in (0, 3):
+    c = NOES[w][1]; c = c[(c.thresholds == "global") & (c.window == f"w{w}")]
+    for q in ("mean of seeds", "ensemble"):
+        g = c[c.quantity == q]
+        NOES_SIGNS[(w, q)] = (int((g.difference >= 0).sum()), len(g), g.difference.min(), g.difference.max())
+r10_later, r10_cut, r7w3_reduced = 0, 0, 0
+for L in LEADS:
+    for sd in (1, 2, 3):
+        h7 = pd.read_csv(os.path.join(R7, f"lead_{L}h_w3", f"seed_{sd}", "training_history.csv"))
+        h10 = pd.read_csv(os.path.join(R10, f"lead_{L}h_w3", f"seed_{sd}", "training_history.csv"))
+        r10_later += int(h10.epoch[h10.val_loss.idxmin()]) > len(h7)
+        r10_cut += int((h10.learning_rate < 0.0009 * 0.999).any())
+        r7w3_reduced += int((h7.learning_rate < 0.0009 * 0.999).sum())
+
+# Differences to Run 7 of the two no-early-stopping runs (single models and ensembles)
+fig, axes = plt.subplots(1, 2, figsize=(9.4, 3.9), sharey=True)
+for ax, split, title in [(axes[0], "validation", "Validation (2018, 2020)"), (axes[1], "testing", "Test (2022)")]:
+    for i, L in enumerate(LEADS):
+        for w, col, off in [(0, PURPLE_C, -0.13), (3, GREEN, 0.13)]:
+            for q, mk, dy in [("ensemble", "D", -0.05), ("mean of seeds", "o", 0.05)]:
+                r = noes_cmp(w, L, split, q)
+                ax.errorbar(r.difference, i + off + dy, xerr=[[r.difference - r.ci_low], [r.ci_high - r.difference]],
+                            fmt=mk, color=col, ms=4, capsize=2, alpha=1 if q == "ensemble" else 0.55)
+    ax.axvline(0, color="k", lw=0.8)
+    ax.set_yticks(range(4)); ax.set_yticklabels([f"{L} h" for L in LEADS]); ax.invert_yaxis()
+    ax.set_xlabel("HSS difference: no early stopping minus Run 7"); ax.set_title(title, fontsize=9.5); ax.grid(alpha=0.3, axis="x")
+handles = [plt.Line2D([], [], color=PURPLE_C, marker="s", ls="", label="exact-time labels (Run 9)"),
+           plt.Line2D([], [], color=GREEN, marker="s", ls="", label="±3 h labels (Run 10)"),
+           plt.Line2D([], [], color="k", marker="D", ls="", label="ensemble of 3"),
+           plt.Line2D([], [], color="k", marker="o", ls="", alpha=0.55, label="single models (mean of 3)")]
+fig.legend(handles=handles, loc="lower center", ncol=4, frameon=False, fontsize=7.5)
+fig.tight_layout(rect=(0, 0.08, 1, 1)); fig.savefig(os.path.join(FIG, "r10_differences.png"), dpi=200); plt.close(fig)
+
+# Training, validation and test HSS of single models, +/-3 h labels: Run 7 vs Run 10
+fig, axes = plt.subplots(1, 3, figsize=(10, 3.0), sharey=True)
+for ax, split, title in zip(axes, ["training", "validation", "testing"], ["Training", "Validation", "Test"]):
+    for run_dir, col, lab in [(R7, ORANGE, "Run 7 (early stopping)"), (R10, GREEN, "Run 10 (50 epochs)")]:
+        ms = [seed_split_hss_w(run_dir, L, 3, split) for L in LEADS]
+        ax.errorbar(LEADS, [m for m, _ in ms], yerr=[s for _, s in ms], color=col, marker="o", capsize=3, label=lab)
+    ax.set_xticks(LEADS); ax.set_xlabel("Lead time (h)"); ax.set_title(title, fontsize=9.5); ax.grid(alpha=0.3)
+axes[0].set_ylabel("HSS (single models, ±3 h labels)"); axes[0].legend(frameon=False, fontsize=7.5)
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "r10_splits.png"), dpi=200); plt.close(fig)
+
 # synthesis figure across all runs
 fig, ax = plt.subplots(figsize=(9.6, 3.0))
 names = ["Run 0", "Run 1", "Run 2", "Run 3", "Run 4", "Run 5", "Run 6", "Run 7", "Run 8a", "Run 8b", "Run 9"]
@@ -548,12 +627,12 @@ story += [Spacer(1, 5 * cm),
           P("A research log of the FogNet baseline for fog prediction at Irish airports from ERA5 reanalysis",
             ParagraphStyle("BS", parent=B, fontSize=13, leading=17, alignment=1, textColor=colors.HexColor("#444444"))),
           Spacer(1, 1.2 * cm),
-          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 2 November 2026",
+          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 8 November 2026",
             ParagraphStyle("BA", parent=B, fontSize=11, leading=16, alignment=1)),
           Spacer(1, 2.5 * cm),
           P("Detailed edition. Part I documents the methods shared by all experiments; Part II records each training run as "
             "a chapter, in the order they were carried out; Part III draws the results together. Runs 0-4 were later found to "
-            "use the wrong geographic region (Chapter 10) and are kept as a record; Runs 5-9 hold the valid results. "
+            "use the wrong geographic region (Chapter 10) and are kept as a record; Runs 5-10 hold the valid results. "
             "Definitions of all terms are collected in Appendix E.",
             ParagraphStyle("BI", parent=B, fontSize=9.5, leading=13, alignment=1, textColor=colors.HexColor("#555555"))),
           PageBreak(), P("Contents", CH)]
@@ -611,6 +690,7 @@ story.append(table([
     ["7", "Run_20261013_104853", "13-18 Oct", "Cork and Knock; 4 lead times; exact and ±3 h labels; per-station thresholds; bootstrap intervals; seed ensemble", "<b>Valid</b>"],
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "26-29 Oct", "Training variants: epoch by validation HSS; plus class weights", "<b>Valid</b>"],
     ["9", "Run_20261030_185302_last", "30 Oct-2 Nov", "No early stopping (50 epochs, final model); exact-time labels", "<b>Valid</b>"],
+    ["10", "Run_20261105_124700_last", "5-8 Nov", "No early stopping with ±3 h labels (confirmation of Run 9)", "<b>Valid</b>"],
 ], [1.0 * cm, 4.3 * cm, 1.7 * cm, W - 9.6 * cm, 2.6 * cm]))
 story.append(P("1.5 How to read this log", H2))
 story.append(P("Each run chapter follows the same structure: <b>motivation</b> (why the run was made), <b>configuration</b> "
@@ -1687,12 +1767,133 @@ paper_notes([
     "compare runs by paired bootstrap on several seeds, not by single models.",
 ])
 
+chapter("Run 10 - no early stopping with ±3 h labels (Run_20261105_124700_last)")
+story.append(status_box("valid", "<b>Status: valid.</b> Repeat of Run 9 (50 epochs, final model, unweighted loss) with the "
+                                 "±3 h fog labels; same data, samples, seeds and evaluation as Run 7. Compared with Run 7 by "
+                                 "paired bootstrap."))
+story.append(P("Motivation", H2))
+story += bullets([
+    "Run 9 found a small, consistent gain of single models from training all 50 epochs, but no significant gain on the test "
+    "year and little gain for the ensemble. Before adopting longer training as the reanalysis-adapted FogNet, the effect "
+    "should replicate on a second, independent set of targets.",
+    "The ±3 h labels are such a set: the inputs are identical, but the targets, the fog cases (about twice as many) and part of "
+    "the samples differ. Run 7 already holds the matching benchmark.",
+])
+story.append(P("Configuration", H2))
+story += bullets([
+    "As Run 9 (--select_by last, 50 epochs, unweighted loss, paper hyperparameters, seeds 1-3, lead times 0/6/12/24 h) with "
+    "FOG_WINDOWS=3: 12 models. No code change was needed.",
+    "Code: git commit 8efe0e1. 5 November 12:47 to 8 November 02:10 UTC (61.4 h).",
+])
+rows = [["Split", "Samples (fog), 24 h, ±3 h labels"]]
+for split, lab in [("training", "Training"), ("validation", "Validation"), ("testing", "Test")]:
+    q10 = pd.read_csv(os.path.join(R10, "lead_24h_w3", "seed_summary_stations.csv"))
+    q7 = pd.read_csv(os.path.join(R7, "lead_24h_w3", "seed_summary_stations.csv"))
+    sel = lambda q: q[(q.split == split) & (q.station == "all") & (q.thresholds == "global")].iloc[0]
+    assert (sel(q10).samples_mean, sel(q10).fog_mean) == (sel(q7).samples_mean, sel(q7).fog_mean)
+    rows.append([lab, f"{int(sel(q10).samples_mean):,} ({int(sel(q10).fog_mean):,})"])
+story.append(table(rows, [3.0 * cm, 6.0 * cm]))
+story.append(P("Table 16.1. Samples at 24 h lead, identical to the ±3 h samples of Run 7 (checked when building this log).", CAP))
+
+story.append(P("Results - against the benchmark", H2))
+rows = [["Quantity", "Split", "0 h", "6 h", "12 h", "24 h"]]
+for q, qlab in [("mean of seeds", "Single models"), ("ensemble", "Ensemble")]:
+    for split, slab in [("validation", "Validation"), ("testing", "Test")]:
+        rows.append([qlab if split == "validation" else "", slab] + [noes_diff(3, L, split, q) for L in LEADS])
+story.append(table(rows, [2.4 * cm, 1.8 * cm] + [(W - 4.2 * cm) / 4] * 4))
+story.append(P("Table 16.2. HSS difference Run 10 minus Run 7 (±3 h labels, single threshold) with 95% paired day-block "
+               "interval; bold: interval excludes zero.", CAP))
+rows = [["Quantity", "Labels", "Differences ≥ 0", "Range of differences", "Intervals excluding zero"]]
+for q, qlab in [("mean of seeds", "Single models"), ("ensemble", "Ensemble")]:
+    for w, wlab in [(0, "exact (Run 9)"), (3, "±3 h (Run 10)")]:
+        n_pos, n, lo, hi = NOES_SIGNS[(w, q)]
+        c = NOES[w][1]; c = c[(c.thresholds == "global") & (c.window == f"w{w}") & (c.quantity == q)]
+        sig = int(((c.ci_low > 0) | (c.ci_high < 0)).sum())
+        rows.append([qlab if w == 0 else "", wlab, f"{n_pos} of {n}", f"{lo:+.3f} to {hi:+.3f}", f"{sig} of {n}"])
+story.append(table(rows, [2.6 * cm, 2.6 * cm, 2.8 * cm, 3.6 * cm, W - 11.6 * cm]))
+story.append(P("Table 16.3. The two no-early-stopping runs side by side: 8 differences each (4 leads × validation and test).", CAP))
+story.append(figure(os.path.join(FIG, "r10_differences.png"), "Figure 16.1. No early stopping minus Run 7 for both label "
+                    "definitions (Run 9: exact-time labels; Run 10: ±3 h labels).", max_h=7.5 * cm))
+
+story.append(CondPageBreak(8 * cm))
+rows = [["Lead", "Run 7 train", "Run 10 train", "Run 7 val", "Run 10 val", "Run 7 test", "Run 10 test", "Run 7 ens. test",
+         "Run 10 ens. test"]]
+for L in LEADS:
+    cells = []
+    for split in ("training", "validation", "testing"):
+        for rd in (R7, R10):
+            cells.append(pm(*seed_split_hss_w(rd, L, 3, split)))
+    cells += [f3(r7ens(L, 3, "testing")), f3(r10row("FogNet ensemble", L, "testing", boot=True).HSS_mean)]
+    rows.append([f"{L} h"] + cells)
+story.append(table(rows, [1.0 * cm] + [(W - 1.0 * cm - 3.6 * cm) / 6] * 6 + [1.8 * cm] * 2))
+story.append(P("Table 16.4. Pooled HSS of single models (mean ± sd of 3 seeds) on all splits, and the ensembles on the test year "
+               "(±3 h labels).", CAP))
+story.append(figure(os.path.join(FIG, "r10_splits.png"), "Figure 16.2. Single-model HSS on the three splits for Run 7 and Run 10 "
+                    "(±3 h labels; error bars: sd over seeds).", max_h=5.5 * cm))
+rows = [["Lead", "Ens. − log. regr. (val)", "Ens. − log. regr. (test)", "Ens. − persistence (val)", "Ens. − persistence (test)"]]
+for L in LEADS:
+    rows.append([f"{L} h", r10ensdiff("Logistic regression", L, "validation"), r10ensdiff("Logistic regression", L, "testing"),
+                 r10ensdiff("Persistence", L, "validation"), r10ensdiff("Persistence", L, "testing")])
+story.append(table(rows, [1.2 * cm] + [(W - 1.2 * cm) / 4] * 4))
+story.append(P("Table 16.5. Run 10 ensemble against the references (±3 h labels, single threshold).", CAP))
+
+story.append(P("Interpretation", H2))
+story.append(P("The single-model gain replicates, smaller", H3))
+story += bullets([
+    f"All {NOES_SIGNS[(3, 'mean of seeds')][1]} single-model differences are zero or positive, as in Run 9 "
+    f"({NOES_SIGNS[(0, 'mean of seeds')][0]} of {NOES_SIGNS[(0, 'mean of seeds')][1]}). With ±3 h labels the gains are smaller "
+    f"(test +0.001 to +0.024) and only 6 h on validation excludes zero (+0.032). The 16 differences are not independent "
+    "(validation and test of the same models, neighbouring lead times), so this is consistent evidence of a small effect rather "
+    "than a formal test.",
+    "As in Run 9, training HSS rises far more than validation and test HSS (12 h: 0.35 to 0.46 in training, 0.24 to 0.25 in "
+    "test), and the seed spread shrinks (test sd at 12 h 0.010 to 0.003): longer training makes single models more stable and "
+    "slightly better.",
+])
+story.append(P("No gain for the ensemble", H3))
+story += bullets([
+    f"Only {NOES_SIGNS[(3, 'ensemble')][0]} of {NOES_SIGNS[(3, 'ensemble')][1]} ensemble differences are positive with ±3 h "
+    f"labels (range {NOES_SIGNS[(3, 'ensemble')][2]:+.3f} to {NOES_SIGNS[(3, 'ensemble')][3]:+.3f}); on test the ensemble is "
+    "slightly worse at 6 and 12 h (-0.020 and -0.028, intervals including zero). Over both label definitions the ensemble "
+    "differences scatter around zero: the improvement of single models is the variance reduction that averaging seeds already "
+    "provides.",
+])
+story.append(P("Training dynamics", H3))
+story += bullets([
+    f"As with exact-time labels, the learning-rate cut never acted in Run 7 with ±3 h labels ({r7w3_reduced} reduced-rate epochs "
+    f"over 12 models), whereas it acted in all {r10_cut} models of Run 10; the lowest validation loss came after Run 7's stopping "
+    f"point in {r10_later} of 12 models.",
+])
+story.append(P("Robustness of the main result", H3))
+story += bullets([
+    "The Run 10 ensemble beats logistic regression and persistence at 12 h on the test year (+0.118 [+0.06, +0.18]; +0.166 "
+    "[+0.07, +0.25]) and on validation. At 6 h both margins are positive but their test intervals just reach zero (logistic "
+    "regression +0.076 [-0.00, +0.15]; persistence +0.110 [-0.01, +0.22]), whereas they excluded zero for the Run 7 ensemble; "
+    "on validation they are clear. 0 h and 24 h tie, as in every run.",
+])
+story.append(CondPageBreak(4 * cm))
+story.append(P("Decision", H3))
+story += bullets([
+    "Longer training is not adopted: its gain is confined to single models and vanishes in the seed ensemble, which is the "
+    "forecast reported. The paper-faithful FogNet with a 3-seed ensemble (Run 7) remains the model for the IGARSS paper. "
+    "An early-stopping patience larger than the scheduler's would target the same single-model effect and is not pursued.",
+    "Training-procedure experiments are closed (Runs 8-10). The next lever is more training data (more years).",
+])
+story.append(CondPageBreak(6 * cm))
+paper_notes([
+    "Training to 50 epochs without early stopping improves single models slightly and consistently with both label definitions "
+    "(16 of 16 differences ≥ 0; at most +0.05) but not the three-seed ensemble, whose differences scatter around zero.",
+    "Recommendation for rare-event CNNs with few positives: report seed ensembles; longer training and different epoch-selection "
+    "rules mainly reduce seed variance, which ensembling already removes.",
+    "The 12 h advantage over logistic regression and persistence holds in every training variant and both label definitions.",
+])
+
 # ======================= PART III =======================
 part("Part III - Synthesis", "What has been learned and what comes next")
 chapter("Synthesis and research agenda")
-story.append(figure(os.path.join(FIG, "synthesis2.png"), "Figure 16.1. Headline 24 h test HSS of each run (exact-time labels, single models). Only Runs 5-9 "
+story.append(figure(os.path.join(FIG, "synthesis2.png"), "Figure 17.1. Headline 24 h test HSS of each run (exact-time labels, single models; Run 10 used ±3 h labels and is not "
+                    "shown). Only Runs 5-10 "
                     "describe Ireland, with different station sets.", max_h=6.5 * cm))
-story.append(P("16.1 Findings", H2))
+story.append(P("17.1 Findings", H2))
 story += bullets([
     "<b>FogNet has genuine skill from reanalysis.</b> With Cork and Knock (Run 7, exact-time labels, test 2022) HSS is 0.40 for "
     "diagnosis and 0.33, 0.21 and 0.15 at 6, 12 and 24 h, falling smoothly with lead time.",
@@ -1710,11 +1911,12 @@ story += bullets([
     "makes FogNet's advantage over logistic regression at 6 and 12 h significant on the test year (Run 7 re-evaluation).",
     "<b>Tuning the training procedure does not help:</b> epoch selection by validation HSS, with or without class weights, "
     "leaves test skill unchanged within the intervals, and the 6-12 h advantage holds for all three procedures (Run 8).",
-    "<b>Early stopping ended training too early:</b> with the chosen patiences the learning-rate cut never acted (Runs 5-7). "
-    "Training all 50 epochs improves single models slightly but consistently (not significant on one test year) and adds "
-    "little to the ensemble (Run 9).",
+    "<b>Early stopping ended training too early, but it does not matter for the ensemble:</b> with the chosen patiences the "
+    "learning-rate cut never acted (Runs 5-7). Training all 50 epochs improves single models slightly and consistently with "
+    "both label definitions (Runs 9 and 10), but not the three-seed ensemble.",
+    "<b>The 12 h advantage is the most robust result:</b> it holds for every training procedure and both label definitions.",
 ])
-story.append(P("16.2 Lessons for methodology", H2))
+story.append(P("17.2 Lessons for methodology", H2))
 story += bullets([
     "Verify data geometry before modelling (Chapter 10).",
     "Report several seeds, simple references on identical samples, and bootstrap intervals.",
@@ -1728,20 +1930,18 @@ story += bullets([
     "with the goal.",
     "Make every run reproducible (seeds, saved settings, git commits, per-run folders).",
 ])
-story.append(P("16.3 Open questions", H2))
+story.append(P("17.3 Open questions", H2))
 story += bullets([
     "Can FogNet beat the diurnal-cycle baseline at 24 h, e.g. with inputs closer to the target time or features of the time of day?",
-    "Is the small gain from longer training confirmed with the ±3 h labels or more test years, and can a larger early-stopping "
-    "patience obtain it at lower cost?",
     "Does more training data (1990-2010, with a fog label without present-weather codes) improve skill?",
     "How stable are the conclusions across test years (leave-one-year-out evaluation)?",
     "Which input regions and variables drive the 6-12 h skill (saliency and permutation importance)?",
     "How do these results change with NWP forecast inputs (UWC-W re-forecasts, DINI/HARMONIE archive)?",
 ])
-story.append(P("16.4 Next steps", H2))
+story.append(P("17.4 Next steps", H2))
 story += bullets([
-    "Optional: confirm Run 9 with the ±3 h labels (FOG_WINDOWS=3, about 2.5 days), or train with an early-stopping patience "
-    "larger than the scheduler's so that the reduced learning rate can act.",
+    "Training-procedure experiments are closed (Runs 8-10); the IGARSS model is the paper-faithful FogNet with a 3-seed "
+    "ensemble (Run 7).",
     "More training years: check a fog label from visibility, wind and dew-point depression against the present-weather rule "
     "on 2011-2022, then add 1990-2010 (Cork; Knock where reports exist).",
     "Explainability for the 6-12 h forecasts (composite saliency per group, permutation importance).",
@@ -1814,6 +2014,7 @@ story.append(table([
      "hss_vs_lead_w0/w3/windows.png"],
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "as Run 7, plus comparison_vs_Run_20261013_104853.csv; training_history.csv with val_HSS per epoch"],
     ["9", "Run_20261030_185302_last", "lead_<L>h_w0/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
+    ["10", "Run_20261105_124700_last", "lead_<L>h_w3/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
 ], [1.0 * cm, 4.6 * cm, W - 5.6 * cm]))
 story.append(P("Each seed folder holds best_model.pth, norm_stats.npz, run_summary.json, training_history.csv, the three "
                "skill reports, station_scores.csv (Runs 5-7; both threshold rules from Run 7), predicted probabilities (with sample identity in predictions.csv from Run 7) and figures. Each run folder holds "
