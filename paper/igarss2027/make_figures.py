@@ -49,3 +49,39 @@ os.makedirs(os.path.join(HERE, "figures"), exist_ok=True)
 for ext in ("pdf", "png"):
     fig.savefig(os.path.join(HERE, "figures", f"hss_vs_lead.{ext}"), dpi=300)
 print("saved figures/hss_vs_lead.pdf/.png")
+
+# ---- Figure 2: permutation importance (ensemble, test year, exact-time labels) ----
+pi = pd.concat([pd.read_csv(os.path.join(RUN, f, "importance_summary.csv"))
+                for f in ["permutation_importance_12h", "permutation_importance"]], ignore_index=True)
+pi = pi[(pi.window == 0) & (pi.split == "testing") & (pi.model == "ensemble")]
+assert sorted(pi.lead.unique()) == LEADS
+
+
+def drop(var, col="drop_mean"):
+    return [pi[(pi.variable == var) & (pi.lead == L)][col].iloc[0] for L in LEADS]
+
+
+GROUPS = [("G1 wind", "Wind", "#2a6fb0", "o"), ("G2 humidity (levels)", "Humidity (levels)", "#9aa0a6", "x"),
+          ("G3 thermodynamic profile", "Thermodynamic profile", "#c0392b", "s"),
+          ("G4 moisture / microphysics", "Moisture, microphysics", "#e08a2c", "^"),
+          ("G5 sea surface", "Sea surface", "#3c9a5f", "v")]
+TIMES = [("input time t", "$t$", "#123a6b", "D"), ("input time t-6 h", "$t-6$ h", "#16a085", "o"),
+         ("input time t-12 h", "$t-12$ h", "#8e44ad", "s")]
+fig, axes = plt.subplots(1, 2, figsize=(3.45, 2.45), sharey=True)
+for ax, items, title in [(axes[0], GROUPS, "(a) Predictor group"), (axes[1], TIMES, "(b) Input time")]:
+    hss0 = [row("FogNet ensemble", L, 0, True).HSS_mean for L in LEADS]
+    ax.plot(LEADS, hss0, color="k", ls=":", lw=0.9, label="HSS, unshuffled")
+    for var, lab, col, mk in items:
+        ax.errorbar(LEADS, drop(var), yerr=drop(var, "drop_sd"), color=col, marker=mk, ms=2.8, lw=1.0, capsize=1.5,
+                    label=lab)
+    ax.axhline(0, color="k", lw=0.5); ax.set_xticks(LEADS); ax.set_xlabel("Lead time (h)", fontsize=7)
+    ax.set_title(title, fontsize=7.5); ax.grid(alpha=0.3, lw=0.5); ax.tick_params(labelsize=6.5)
+axes[0].set_ylabel("Drop in HSS when shuffled", fontsize=7)
+h0, l0 = axes[0].get_legend_handles_labels()
+h1, l1 = axes[1].get_legend_handles_labels()
+fig.legend(h0 + h1[1:], l0 + l1[1:], loc="lower center", ncol=3, frameon=False, fontsize=5.6, handlelength=1.5,
+           labelspacing=0.25, columnspacing=0.9)
+fig.tight_layout(pad=0.3, w_pad=0.4, rect=(0, 0.2, 1, 1))
+for ext in ("pdf", "png"):
+    fig.savefig(os.path.join(HERE, "figures", f"importance.{ext}"), dpi=300)
+print("saved figures/importance.pdf/.png")

@@ -11,7 +11,7 @@
 %
 % Status: initial draft for the supervisors. Numbers come from the benchmark run
 % (Run_20261013_104853; dew-point rule from Run_20261013_104853_re_evaluated), test year 2022.
-% Figure 1: python paper/igarss2027/make_figures.py. \todo{...} marks items still open.
+% Figures 1 and 2: python paper/igarss2027/make_figures.py. \todo{...} marks items still open.
 % Suggested technical theme: M.2 Numerical Weather Prediction and Data Assimilation.
 % =====================================================================================
 \documentclass{article}
@@ -51,8 +51,9 @@ ensemble of three FogNet models reaches Heidke skill scores of 0.40, 0.37, 0.22 
 these lead times. A dew-point-depression rule at the station is as skilful for diagnosis but
 loses its skill within 6--12\,h, where FogNet also outperforms a logistic regression on the
 station's predictors and, at 12\,h, persistence. At 24\,h no method is significantly better than
-persistence, which follows the diurnal cycle of fog. These conclusions do not change under
-alternative training procedures.
+persistence, which follows the diurnal cycle of fog. Permutation importance shows that the
+diagnosis relies on near-surface saturation, whereas the forecasts draw on the 12\,h input history
+and on wind. These conclusions do not change under alternative training procedures.
 \end{abstract}
 
 \begin{keywords}
@@ -150,6 +151,9 @@ dew-point depression at the station grid point is at most a threshold and the 10
 labels, i.e.\ near saturation. Uncertainty is estimated with a day-block bootstrap
 \cite{wilks2011}: calendar days of the test year are resampled 2000 times, every forecast is scored
 on the same resampled days, and 95\% intervals are given for scores and for paired differences.
+To see which inputs the trained models use, we shuffle one predictor group, or all predictors at
+one input time, across the samples of each station and record the drop in HSS with the training
+threshold, averaged over five shuffles; nothing is retrained.
 
 To test whether the conclusions depend on the training procedure, we repeated the experiments
 keeping the epoch with the highest validation HSS instead of the lowest validation loss, with and
@@ -230,11 +234,29 @@ training always stopped before the reduced learning rate took effect.
 \section{Discussion}
 \label{sec:discussion}
 
+\begin{figure}[t]
+\centering
+\IfFileExists{figures/importance.pdf}{%
+  \includegraphics[width=\columnwidth]{figures/importance.pdf}}{%
+  \fbox{\parbox{0.9\columnwidth}{\centering\vspace{1.5cm}Figure: run make\_figures.py\vspace{1.5cm}}}}
+\caption{Drop in the test HSS of the FogNet ensemble when (a) one predictor group or (b) all
+predictors at one input time are shuffled (fog at the label time; bars: standard deviation over
+five shuffles). The dotted line is the unshuffled HSS.}
+\label{fig:importance}
+\end{figure}
+
 The results separate two sources of skill. Fog at the issue time is diagnosed almost as well from
 the saturation state at the station as by FogNet, but that local information decays within
-6--12\,h. FogNet keeps most of its skill at these lead times, which must come from the evolution of
-the surrounding 384\,km and the 12\,h history, for instance moisture advection towards the coast.
-\todo{support with permutation importance by predictor group at 12\,h}. At 24\,h, predictability
+6--12\,h, whereas FogNet keeps most of its skill. Permutation importance (Fig.~\ref{fig:importance})
+shows what the models use. At 0\,h, shuffling the thermodynamic profile or the moisture group
+removes much of the skill. Individual models rely on one or the other, since both describe
+saturation near the surface, the same information the dew-point rule uses. The inputs before the
+issue time hardly matter for diagnosis but become important from 6\,h on, so the forecasts draw on
+how the state has evolved, not only on its present value. Wind is the only group whose shuffling
+lowers the skill of every model up to 12\,h, in the validation and test years, consistent with its
+role in the advection of moist air and in the turbulent mixing that prevents or disperses fog.
+Because the groups share information, the drop for one group is a lower bound on its value, and
+some groups, such as the sea surface at 6\,h, matter for some models but not for others. At 24\,h, predictability
 from the state at the issue time is limited by the diurnal cycle, and forecast fields of the target
 time, as used in the original FogNet, are likely to matter most at this range.
 
@@ -252,8 +274,8 @@ extension.
 
 Driven by ERA5 reanalysis at the issue time, FogNet diagnoses and forecasts fog at Cork and Knock
 airports with HSS between 0.40 and 0.17 from 0 to 24\,h. Its advantage over statistical and
-physical references at the station lies at 6--12\,h, where spatial context supplies predictability
-that the local state lacks; at 24\,h the diurnal cycle limits all methods. These results provide a
+physical references at the station lies at 6--12\,h, where spatial context, the 12\,h input
+history and wind supply predictability that the local state lacks; at 24\,h the diurnal cycle limits all methods. These results provide a
 benchmark for models that use NWP forecasts, which we will evaluate next with the Met \'Eireann
 re-forecast and operational archives, together with more stations as their data allow.
 

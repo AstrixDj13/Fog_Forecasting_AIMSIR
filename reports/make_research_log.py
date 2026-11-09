@@ -344,6 +344,47 @@ handles, labels = axes[1].get_legend_handles_labels()
 fig.legend(handles, labels, loc="lower center", ncol=4, frameon=False, fontsize=7)
 fig.tight_layout(rect=(0, 0.14, 1, 1)); fig.savefig(os.path.join(FIG, "r7_dewpoint.png"), dpi=200); plt.close(fig)
 
+# --- permutation importance (12 h run, then 0/6/24 h run; exact-time labels) ---
+r7_pi = pd.concat([pd.read_csv(os.path.join(R7RE, f, "importance_summary.csv"))
+                   for f in ["permutation_importance_12h", "permutation_importance"]], ignore_index=True)
+r7_pi = r7_pi[r7_pi.window == 0]
+assert sorted(r7_pi.lead.unique()) == LEADS, "permutation importance missing a lead"
+PI_GROUPS = ["G1 wind", "G2 humidity (levels)", "G3 thermodynamic profile", "G4 moisture / microphysics", "G5 sea surface"]
+PI_TIMES = ["input time t-12 h", "input time t-6 h", "input time t"]
+# the unshuffled ensemble HSS must reproduce the bootstrap scores of the re-evaluated run
+for _L in LEADS:
+    for _sp in ["validation", "testing"]:
+        _b = r7_pi[(r7_pi.lead == _L) & (r7_pi.split == _sp) & (r7_pi.model == "ensemble")].HSS_base.iloc[0]
+        assert abs(_b - r7re("FogNet ensemble", _L, 0, _sp, boot=True).HSS_mean) < 0.0015, (_L, _sp, _b)
+
+
+def r7pi(var, L, split, model="ensemble", col="drop_mean"):
+    return r7_pi[(r7_pi.variable == var) & (r7_pi.lead == L) & (r7_pi.split == split) & (r7_pi.model == model)][col].iloc[0]
+
+
+def r7pi_cell(var, L, split):
+    return f"{r7pi(var, L, split):+.3f} ± {r7pi(var, L, split, col='drop_sd'):.3f}"
+
+
+fig, axes = plt.subplots(1, 4, figsize=(11.0, 3.3), sharey=True)
+PI_COL = {"G1 wind": BLUE, "G2 humidity (levels)": GREY, "G3 thermodynamic profile": RED,
+          "G4 moisture / microphysics": ORANGE, "G5 sea surface": GREEN,
+          "input time t-12 h": "#8e44ad", "input time t-6 h": "#16a085", "input time t": "#123a6b"}
+for k, (vars_, split, title) in enumerate([(PI_GROUPS, "validation", "Groups, validation"), (PI_GROUPS, "testing", "Groups, test"),
+                                           (PI_TIMES, "validation", "Input times, validation"), (PI_TIMES, "testing", "Input times, test")]):
+    ax = axes[k]
+    for v in vars_:
+        ax.errorbar(LEADS, [r7pi(v, L, split) for L in LEADS], yerr=[r7pi(v, L, split, col="drop_sd") for L in LEADS],
+                    color=PI_COL[v], marker="o", ms=3.5, capsize=2, lw=1.3, label=v)
+    ax.plot(LEADS, [r7re("FogNet ensemble", L, 0, split, boot=True).HSS_mean for L in LEADS], color="k", ls=":", lw=1,
+            label="ensemble HSS (unshuffled)")
+    ax.axhline(0, color="k", lw=0.6); ax.set_xticks(LEADS); ax.set_xlabel("Lead time (h)"); ax.set_title(title, fontsize=9.5)
+    ax.grid(alpha=0.3)
+    if k in (1, 3):
+        ax.legend(frameon=False, fontsize=6.5, loc="upper right")
+axes[0].set_ylabel("Drop in ensemble HSS when shuffled")
+fig.tight_layout(); fig.savefig(os.path.join(FIG, "r7_permutation.png"), dpi=200); plt.close(fig)
+
 # ======================= Run 8 data and figures (training variants) =======================
 R8 = {"hss": os.path.join(BO, "Run_20261026_142000_hss"), "hss_cw": os.path.join(BO, "Run_20261028_002302_hss_cw")}
 R8_NAME = {"hss": "epoch by val. HSS", "hss_cw": "epoch by val. HSS + class weights"}
@@ -670,7 +711,7 @@ story += [Spacer(1, 5 * cm),
           P("A research log of the FogNet baseline for fog prediction at Irish airports from ERA5 reanalysis",
             ParagraphStyle("BS", parent=B, fontSize=13, leading=17, alignment=1, textColor=colors.HexColor("#444444"))),
           Spacer(1, 1.2 * cm),
-          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 8 November 2026",
+          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 9 November 2026",
             ParagraphStyle("BA", parent=B, fontSize=11, leading=16, alignment=1)),
           Spacer(1, 2.5 * cm),
           P("Detailed edition. Part I documents the methods shared by all experiments; Part II records each training run as "
@@ -914,6 +955,9 @@ story += bullets([
     "differences FogNet minus reference, from saved per-sample predictions (Chapter 13).",
     "<b>Seed ensemble (from Run 7):</b> besides the mean score of the single seed models, the seeds' probabilities are "
     "averaged per sample into one forecast, with its own threshold chosen on training data (Chapter 13).",
+    "<b>Permutation importance (from the Run 7 re-evaluation):</b> one predictor group, or one input time, is shuffled "
+    "across samples within each station and the drop in HSS of the trained models is measured with their training "
+    "thresholds; 5 repeats, no retraining (Chapter 13).",
 ])
 
 # ======================= PART II =======================
@@ -1248,7 +1292,8 @@ story.append(status_box("valid", "<b>Status: valid.</b> Corrected region; statio
                                  "for the ±3 h labels was recomputed after a correction on 15 October (Section 'The persistence "
                                  "correction'); FogNet and logistic regression are unaffected. Re-evaluated on 18 October "
                                  "with the seed ensemble (Section 'Re-evaluation - seed ensemble'), and on 8 November with a dew-point "
-                                 "rule as a further reference (Section 'Re-evaluation - dew-point rule'), both without "
+                                 "rule as a further reference (Section 'Re-evaluation - dew-point rule'), and on 9 November with "
+                                 "permutation importance (Section 'Re-evaluation - permutation importance'), all without "
                                  "retraining."))
 story.append(P("Motivation", H2))
 story += bullets([
@@ -1465,6 +1510,40 @@ story.append(P("Table 13.13. Test HSS of the dew-point rule, the other reference
 story.append(figure(os.path.join(FIG, "r7_dewpoint.png"), "Figure 13.8. The dew-point rule against lead time, with the FogNet "
                     "ensemble, logistic regression and persistence.", max_h=6.8 * cm))
 
+story.append(CondPageBreak(8 * cm))
+story.append(P("Re-evaluation - permutation importance (9 November)", H2))
+story.append(P("Which inputs do the trained models rely on? For each seed model, one predictor group (its predictors at all "
+               "three input times) is shuffled across samples and the drop in HSS is measured with the model's own training "
+               "threshold; nothing is retrained. Shuffling is done within each station, so a station's fields are never replaced "
+               "by the other station's. Separately, each input time (t - 12 h, t - 6 h, t) is shuffled across all groups. Every "
+               "shuffle is repeated five times; all seeds see the same shuffles, so the seed ensemble is scored too. Before "
+               "shuffling, each model's HSS was recomputed and matched the saved scores for every seed, lead and split. The "
+               "analysis used the exact-time labels on the validation and test years; 12 h was run first (8 November), 0, 6 and "
+               "24 h on 9 November (permutation_importance.py, about 1 h per lead on the MIG slice)."))
+for sp, tno in [("testing", 14), ("validation", 15)]:
+    rows = [["Shuffled input"] + [f"{L} h" for L in LEADS]]
+    rows.append(["<i>Ensemble HSS, unshuffled</i>"] + [f3(r7re("FogNet ensemble", L, 0, sp, boot=True).HSS_mean) for L in LEADS])
+    for v in PI_GROUPS + PI_TIMES:
+        rows.append([v[0].upper() + v[1:]] + [r7pi_cell(v, L, sp) for L in LEADS])
+    story.append(table(rows, [5.0 * cm] + [(W - 5.0 * cm) / 4] * 4))
+    story.append(P(f"Table 13.{tno}. Drop in the seed ensemble's HSS when one input is shuffled, "
+                   f"{'test year 2022' if sp == 'testing' else 'validation years 2018 and 2020'}, exact-time labels (mean ± sd "
+                   "over 5 shuffles). Positive values mean the input is used; values within about ±0.02 are noise.", CAP))
+rows = [["Lead", "Split", "Group", "Seed 1", "Seed 2", "Seed 3", "Ensemble"]]
+for L in LEADS:
+    for sp in ["validation", "testing"]:
+        for v in ["G1 wind", "G3 thermodynamic profile", "G4 moisture / microphysics", "G5 sea surface"]:
+            first = sp == "validation" and v == "G1 wind"
+            rows.append([f"{L} h" if first else "", ("val" if sp == "validation" else "test") if v == "G1 wind" else "",
+                         v.split(" ", 1)[0] + " " + v.split(" ", 1)[1].split(" /")[0]]
+                        + [f"{r7pi(v, L, sp, m):+.3f}" for m in ["seed_1", "seed_2", "seed_3"]] + [f"{r7pi(v, L, sp):+.3f}"])
+story.append(table(rows, [1.1 * cm, 1.1 * cm, 4.2 * cm] + [(W - 6.4 * cm) / 4] * 4))
+story.append(P("Table 13.16. Drop in HSS per seed model for wind and for the groups whose importance differs between seeds "
+               "(mean over 5 shuffles; G2 is near zero in every model and omitted).", CAP))
+story.append(figure(os.path.join(FIG, "r7_permutation.png"), "Figure 13.9. Drop in the seed ensemble's HSS when one predictor "
+                    "group or one input time is shuffled, against lead time (error bars: sd over 5 shuffles). The dotted line "
+                    "is the unshuffled ensemble HSS, the largest possible drop.", max_h=6.0 * cm))
+
 story.append(P("Interpretation", H2))
 story.append(P("Station set", H3))
 story += bullets([
@@ -1551,6 +1630,49 @@ story += bullets([
     "Interpretation: the local state at the station is sufficient to diagnose fog, but forecasting it needs information on how "
     "that state will evolve, which FogNet draws from the 384 km patch and the input history.",
 ])
+story.append(P("Permutation importance", H3))
+story += bullets([
+    "<b>Diagnosis uses the present state, forecasts use its history.</b> Shuffling the inputs at time t removes most of the "
+    f"skill at every lead (test drop {r7pi('input time t', 0, 'testing'):.2f} of {r7re('FogNet ensemble', 0, 0, 'testing', boot=True).HSS_mean:.2f} "
+    f"at 0 h, {r7pi('input time t', 24, 'testing'):.2f} of {r7re('FogNet ensemble', 24, 0, 'testing', boot=True).HSS_mean:.2f} at 24 h). "
+    f"The inputs at t - 12 h do not matter at 0 h ({r7pi('input time t-12 h', 0, 'validation'):+.3f} validation, "
+    f"{r7pi('input time t-12 h', 0, 'testing'):+.3f} test) but become important from 6 h on "
+    f"(test {r7pi('input time t-12 h', 6, 'testing'):.2f}, {r7pi('input time t-12 h', 12, 'testing'):.2f}, "
+    f"{r7pi('input time t-12 h', 24, 'testing'):.2f}; positive in every seed and on both splits), second only to time t at "
+    "12 and 24 h; at 6 h the inputs at t - 6 h matter about as much. For forecasting, the models use how "
+    "the state has evolved over the last 12 h.",
+    "An earlier reading, that t - 12 h matters at 12 h because it is the same time of day as the target, does not explain why "
+    "it matters as much at 6 h (18 h before the target); the tendency over the input window is the simpler explanation. A "
+    "diurnal-cycle contribution at 12 h is not excluded.",
+    "<b>Near-surface temperature and moisture drive the diagnosis.</b> At 0 h the thermodynamic profile (G3) and the "
+    f"moisture group (G4) give the largest group drops (test {r7pi('G3 thermodynamic profile', 0, 'testing'):.2f} and "
+    f"{r7pi('G4 moisture / microphysics', 0, 'testing'):.2f}). The models use one or the other: seed 1 relies on G4 "
+    f"({r7pi('G4 moisture / microphysics', 0, 'testing', 'seed_1'):.2f}) and ignores G3, seeds 2 and 3 rely on G3 "
+    f"({r7pi('G3 thermodynamic profile', 0, 'testing', 'seed_2'):.2f}, {r7pi('G3 thermodynamic profile', 0, 'testing', 'seed_3'):.2f}) "
+    "and hardly use G4 (Table 13.16). Both groups describe saturation at 2 m (G3: t2m, d2m, RH 2 m; G4: T - Td 2 m, q 2 m, "
+    "T_LCL), so they are interchangeable. The split persists at 6 and 12 h (seed 1 G4, seeds 2 and 3 mainly G3), so the "
+    "seeds differ in which of the two groups they read, not in the information they use. That the present saturation state "
+    "carries the diagnosis matches the dew-point rule's skill at 0 h.",
+    "<b>Wind is the one group every model uses.</b> Shuffling G1 lowers HSS in all three seeds on both splits at 0, 6 and "
+    f"12 h (seed drops {min(r7pi('G1 wind', L, sp, m) for L in [0, 6, 12] for sp in ['validation', 'testing'] for m in ['seed_1', 'seed_2', 'seed_3']):.2f}"
+    f"-{max(r7pi('G1 wind', L, sp, m) for L in [0, 6, 12] for sp in ['validation', 'testing'] for m in ['seed_1', 'seed_2', 'seed_3']):.2f}), "
+    f"largest at 6-12 h (ensemble {r7pi('G1 wind', 6, 'testing'):.2f} and {r7pi('G1 wind', 12, 'testing'):.2f} on test, "
+    f"{r7pi('G1 wind', 6, 'validation'):.2f} and {r7pi('G1 wind', 12, 'validation'):.2f} on validation), consistent with wind controlling the advection of "
+    "moist air and the turbulent mixing that prevents or lifts fog. At 24 h its drop is small "
+    f"({r7pi('G1 wind', 24, 'testing'):+.3f} test).",
+    f"<b>Sea surface (G5)</b> matters at 6 h for seeds 2 and 3 (test {r7pi('G5 sea surface', 6, 'testing', 'seed_2'):.2f}, "
+    f"{r7pi('G5 sea surface', 6, 'testing', 'seed_3'):.2f}) but not seed 1 ({r7pi('G5 sea surface', 6, 'testing', 'seed_1'):+.3f}); the "
+    f"ensemble's 24 h test drop ({r7pi('G5 sea surface', 24, 'testing'):.3f}) comes mostly from seed 3. Advection over a cool sea is a "
+    "plausible mechanism, but the evidence is model-dependent and is not claimed.",
+    f"<b>G2 (specific humidity on four levels)</b> is never important (at most {max(r7pi('G2 humidity (levels)', L, sp) for L in LEADS for sp in ['validation', 'testing']):.3f}); "
+    "its information is contained in the relative humidity profile of G3.",
+    "<b>At 24 h</b> no group except the input time stands out consistently, in line with skill that does not exceed persistence.",
+    "<b>Caveats.</b> Shuffling a group removes only the information no other group carries, so overlapping groups (G3/G4, "
+    "G2/G3) each appear less important than they are together; a group's drop is a lower bound on its value. Shuffling one "
+    "input time breaks the consistency between times, which can exaggerate the drop. The 0 h ensemble drops for G3 and G4 "
+    "average three models that use the groups very differently. The robust statements are those that hold in every seed: "
+    "wind at 0-12 h, the inputs at t at every lead and at t - 12 h from 6 h on.",
+])
 story.append(CondPageBreak(5 * cm))
 story.append(P("Uncertainty", H3))
 story += bullets([
@@ -1577,6 +1699,10 @@ paper_notes([
     "matches FogNet for diagnosis (test HSS 0.37 vs 0.40) but its skill vanishes within 6-12 h (0.13, 0.06), where the FogNet "
     "ensemble retains 0.37 and 0.22: spatial context supplies the predictability the local state lacks.",
     "Caveat: references must use only information available at the input time; a windowed label at the input time is not.",
+    "Permutation importance (groups shuffled within station, no retraining): at 0 h the models rely on the present "
+    "near-surface temperature and moisture (G3 or G4, interchangeable between seeds); at 6-24 h the inputs 12 h before the "
+    "input time become the second most important input; wind is the only group used by every model at 0-12 h. Report "
+    "seed-consistent findings only, since overlapping groups make single-group drops lower bounds.",
 ])
 
 chapter("Run 8 - training variants: epoch selection by validation HSS and class weights "
@@ -2018,6 +2144,9 @@ story += bullets([
     "<b>Local state diagnoses, spatial context forecasts:</b> a dew-point-depression rule at the station matches FogNet for "
     "diagnosis but loses its skill within 6-12 h, where FogNet's margin over it is the largest in the study (Run 7 "
     "re-evaluation).",
+    "<b>What the models use:</b> permutation importance shows that diagnosis relies on the present near-surface temperature "
+    "and moisture, forecasts on the evolution over the 12 h input window, and that wind is the one predictor group every "
+    "model uses up to 12 h (Run 7 re-evaluation).",
 ])
 story.append(P("17.2 Lessons for methodology", H2))
 story += bullets([
@@ -2038,7 +2167,9 @@ story += bullets([
     "Can FogNet beat the diurnal-cycle baseline at 24 h, e.g. with inputs closer to the target time or features of the time of day?",
     "Does more training data (1990-2010, with a fog label without present-weather codes) improve skill?",
     "How stable are the conclusions across test years (leave-one-year-out evaluation)?",
-    "Which input regions and variables drive the 6-12 h skill (saliency and permutation importance)?",
+    "Which input regions drive the 6-12 h skill (saliency maps), now that permutation importance has identified the "
+    "predictor groups and input times?",
+    "Would a longer input history (beyond t - 12 h) help, given how much the models use the oldest input time?",
     "How do these results change with NWP forecast inputs (UWC-W re-forecasts, DINI/HARMONIE archive)?",
 ])
 story.append(P("17.4 Next steps", H2))
@@ -2047,7 +2178,8 @@ story += bullets([
     "ensemble (Run 7).",
     "More training years: check a fog label from visibility, wind and dew-point depression against the present-weather rule "
     "on 2011-2022, then add 1990-2010 (Cork; Knock where reports exist).",
-    "Explainability for the 6-12 h forecasts (composite saliency per group, permutation importance).",
+    "Explainability: permutation importance done (Run 7 re-evaluation); composite saliency maps for the 6-12 h forecasts "
+    "remain.",
     "Leave-one-year-out evaluation if computing time allows.",
     "Target: IGARSS 2027 (fog diagnosis and short-range forecasting from reanalysis, Cork and Knock); a journal paper with NWP "
     "inputs later.",
@@ -2114,7 +2246,9 @@ story.append(table([
     ["6", "Grid_20261010_203348", "stage1/ (14 runs), stage2/, grid_summary*.csv, seed_summary*.csv, reference_baselines.csv"],
     ["7", "Run_20261013_104853", "lead_<L>h_w<W>/ (seed_1..3/ with predictions.csv, seed_summary*.csv, reference_baselines.csv, "
      "reference_predictions.csv, bootstrap_ci.csv, ensemble_predictions.csv, ensemble_thresholds.json), lead_summary.csv, "
-     "hss_vs_lead_w0/w3/windows.png; with the dew-point rule: Run_20261013_104853_re_evaluated/"],
+     "hss_vs_lead_w0/w3/windows.png; with the dew-point rule and permutation importance: Run_20261013_104853_re_evaluated/ "
+     "(permutation_importance_12h/ and permutation_importance/ for 0, 6, 24 h: importance_summary.csv, importance_raw.csv, "
+     "importance_<L>h_w0.png)"],
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "as Run 7, plus comparison_vs_Run_20261013_104853.csv; training_history.csv with val_HSS per epoch"],
     ["9", "Run_20261030_185302_last", "lead_<L>h_w0/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
     ["10", "Run_20261105_124700_last", "lead_<L>h_w3/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
@@ -2127,6 +2261,7 @@ story += [P(t, EQ) for t in ["bash run_base_case.sh      # data preparation, lea
                              "bash grid_search.sh        # hyperparameter search (stage 0-3)",
                              "python evaluate_only.py --run_dir <run>/seed_1",
                              "python bootstrap_ci.py --lead_dir <run>/lead_24h_w0",
+                             "python permutation_importance.py --run_dir <run> --leads 0,6,12,24 --by_time",
                              "python compare_runs.py --benchmark <run A> --variant <run B>",
                              "python lead_summary.py --sweep_dir <run>"]]
 
@@ -2195,6 +2330,9 @@ glossary = [
     ("Overfitting / underfitting", "Overfitting: fitting training data but not generalising; underfitting: not even fitting "
      "the training data."),
     ("Patch", "The 32×32 grid of inputs (about 384 km) around a station."),
+    ("Permutation importance", "The drop in a trained model's score when one input (here a predictor group or an input "
+     "time) is shuffled across samples, which breaks its link with the target while keeping its distribution. No "
+     "retraining; when inputs overlap, each one's drop understates its value."),
     ("Persistence (reference)", "Forecasting the fog state observed at the input time for t + lead."),
     ("POD (probability of detection, hit rate)", "a / (a + c): fraction of fog cases that were forecast."),
     ("Pooled score", "A score computed from one confusion matrix over all samples of all stations, with a single threshold. "
