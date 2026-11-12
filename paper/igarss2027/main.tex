@@ -1,42 +1,51 @@
 % =====================================================================================
-% IGARSS 2027 (Reykjavik, 11-16 July 2027) -- full paper, INITIAL DRAFT
-% Submission deadline: 11 January 2027 (portal opens 10 November 2026)
+% IGARSS 2027 (Reykjavik, 11-16 July 2027) -- full paper, DRAFT
+% Submission deadline: 11 January 2027 (portal opened 10 November 2026)
 %
-% Format (IGARSS full paper; re-check against the 2027 Paper Kit when released):
-%   - at most 4 pages including figures and tables; references do NOT count; minimum 800 words
-%   - two columns; A4 or US letter; 10-12 pt Times / Computer Modern; title in bold CAPITALS
-%   - LaTeX style: spconf.sty and IEEEbib.bst from the IGARSS LaTeX template
-%     (IGARSS2026LaTeXTemplate.zip until the 2027 kit appears) -- copy them into this folder.
-%     Without them the file still compiles, single-column, for reading drafts.
+% Format: official IGARSS 2027 LaTeX template (paper/IGARSS2027LaTeXTemplate.zip):
+%   IEEEtran conference class, A4, natbib + IEEEtranN bibliography style.
+%   At most 4 pages including figures and tables; references do NOT count.
+%   IEEEtran.cls and IEEEtranN.bst come with TeX Live / MiKTeX / Overleaf.
 %
-% Status: initial draft for the supervisors. Numbers come from the benchmark run
-% (Run_20261013_104853; dew-point rule from Run_20261013_104853_re_evaluated), test year 2022.
-% Figures 1 and 2: python paper/igarss2027/make_figures.py. \todo{...} marks items still open.
+% Numbers come from the benchmark run (Run_20261013_104853; dew-point rule and permutation
+% importance from Run_20261013_104853_re_evaluated), test year 2022.
+% Figures 1 and 2: python paper/igarss2027/make_figures.py (from the repository root).
+% \todo{...} marks items still open.
 % Suggested technical theme: M.2 Numerical Weather Prediction and Data Assimilation.
 % =====================================================================================
-\documentclass{article}
-\IfFileExists{spconf.sty}{\usepackage{spconf}}{%
-  % Fallback when the IGARSS style file is not present (single column, drafts only)
-  \usepackage[a4paper,margin=19mm,top=25mm]{geometry}%
-  \newcommand{\name}[1]{\author{#1}}%
-  \newcommand{\address}[1]{\date{#1}}%
-  \newenvironment{keywords}{\par\noindent\textbf{Index Terms---}}{\par}%
-}
-\usepackage{amsmath,graphicx,booktabs}
+\documentclass[conference,a4paper]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[hidelinks]{hyperref}
+\usepackage[cmex10]{amsmath}
+\usepackage{amssymb,amsfonts}
+\interdisplaylinepenalty=2500
+\usepackage{dblfloatfix}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage[numbers,compress]{natbib}
 \usepackage{xcolor}
-\usepackage{url}
 
 % Drafting helper (remove before submission)
 \newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 
-\title{FOG DIAGNOSIS AND SHORT-RANGE FORECASTING AT IRISH AIRPORTS FROM ERA5 REANALYSIS WITH A MULTISCALE 3D CONVOLUTIONAL NETWORK}
+\begin{document}
+
+\title{\uppercase{Fog Diagnosis and Short-Range Forecasting at Irish Airports from ERA5
+Reanalysis with a Multiscale 3D Convolutional Network}
+\thanks{\todo{Funding agency and grant number. If none, delete this.}}
+}
 
 % Author order must match the submission system.
-\name{Debjit Majumder$^{1}$, \todo{Supervisor 1}$^{1}$, \todo{Supervisor 2}$^{2}$, \todo{Met \'Eireann co-author}$^{2}$}
-\address{$^{1}$\todo{School}, University College Dublin, Ireland \\
-         $^{2}$Met \'Eireann, Dublin, Ireland}
+\author{\IEEEauthorblockN{Debjit Majumder$^{1}$, Kyle Lee$^{3}$, Soumyabrata Dev$^{2}$,
+                          Michela Bertoloto$^{1}$}
+\IEEEauthorblockA{$^{1}$University College Dublin, Ireland\\
+                  $^{2}$Trinity College Dublin, Ireland\\
+                  $^{3}$Met \'Eireann, Dublin, Ireland}
+}
 
-\begin{document}
 \maketitle
 
 % ----------------------------------------------------------------------------------------
@@ -56,9 +65,9 @@ diagnosis relies on near-surface saturation, whereas the forecasts draw on the 1
 and on wind. These conclusions do not change under alternative training procedures.
 \end{abstract}
 
-\begin{keywords}
+\begin{IEEEkeywords}
 Fog, visibility, deep learning, ERA5 reanalysis, aviation meteorology
-\end{keywords}
+\end{IEEEkeywords}
 
 % ----------------------------------------------------------------------------------------
 \section{Introduction}
@@ -188,9 +197,7 @@ FogNet, ensemble       & 0.396 & \textbf{0.369} & \textbf{0.222} & 0.171 \\
 
 \begin{figure*}[t]
 \centering
-\IfFileExists{figures/hss_vs_lead.pdf}{%
-  \includegraphics[width=\textwidth]{figures/hss_vs_lead.pdf}}{%
-  \fbox{\parbox{0.9\textwidth}{\centering\vspace{2cm}Figure: run make\_figures.py\vspace{2cm}}}}
+\includegraphics[width=\textwidth]{hss_vs_lead}
 \caption{Heidke skill score against lead time on the test year for (a) fog at the label time and
 (b) fog within $\pm$3\,h of it. The shaded band is the 95\% day-block bootstrap interval of the
 FogNet ensemble.}
@@ -220,8 +227,9 @@ regression (by 0.095 [0.02, 0.16] and 0.146 [0.08, 0.21]) and persistence (0.129
 
 At 24\,h, persistence recovers to 0.153 after almost vanishing at 12\,h. Fog follows a diurnal
 cycle, forming mostly at night and in the early morning, so the state 24\,h earlier lies in the
-same phase of the cycle while the state 12\,h earlier lies in the opposite one. The FogNet ensemble (0.171) beats the dew-point rule
-but is not significantly better than persistence or the logistic regression.
+same phase of the cycle while the state 12\,h earlier lies in the opposite one. The FogNet
+ensemble (0.171) beats the dew-point rule but is not significantly better than persistence or the
+logistic regression.
 
 None of the training variants changed these results. Selecting the epoch by validation HSS, with or
 without class weights, produced one or two significant differences to the benchmark among 16
@@ -236,9 +244,7 @@ training always stopped before the reduced learning rate took effect.
 
 \begin{figure}[t]
 \centering
-\IfFileExists{figures/importance.pdf}{%
-  \includegraphics[width=\columnwidth]{figures/importance.pdf}}{%
-  \fbox{\parbox{0.9\columnwidth}{\centering\vspace{1.5cm}Figure: run make\_figures.py\vspace{1.5cm}}}}
+\includegraphics[width=\columnwidth]{importance}
 \caption{Drop in the test HSS of the FogNet ensemble when (a) one predictor group or (b) all
 predictors at one input time are shuffled (fog at the label time; bars: standard deviation over
 five shuffles). The dotted line is the unshuffled HSS.}
@@ -256,9 +262,9 @@ how the state has evolved, not only on its present value. Wind is the only group
 lowers the skill of every model up to 12\,h, in the validation and test years, consistent with its
 role in the advection of moist air and in the turbulent mixing that prevents or disperses fog.
 Because the groups share information, the drop for one group is a lower bound on its value, and
-some groups, such as the sea surface at 6\,h, matter for some models but not for others. At 24\,h, predictability
-from the state at the issue time is limited by the diurnal cycle, and forecast fields of the target
-time, as used in the original FogNet, are likely to matter most at this range.
+some groups, such as the sea surface at 6\,h, matter for some models but not for others. At 24\,h,
+predictability from the state at the issue time is limited by the diurnal cycle, and forecast
+fields of the target time, as used in the original FogNet, are likely to matter most at this range.
 
 Our HSS values are lower than the 0.50 reported for FogNet at 24\,h \cite{kamangir2021fognet}, but
 the settings differ: the original study used forecasts valid at the target time, a visibility
@@ -275,21 +281,23 @@ extension.
 Driven by ERA5 reanalysis at the issue time, FogNet diagnoses and forecasts fog at Cork and Knock
 airports with HSS between 0.40 and 0.17 from 0 to 24\,h. Its advantage over statistical and
 physical references at the station lies at 6--12\,h, where spatial context, the 12\,h input
-history and wind supply predictability that the local state lacks; at 24\,h the diurnal cycle limits all methods. These results provide a
-benchmark for models that use NWP forecasts, which we will evaluate next with the Met \'Eireann
-re-forecast and operational archives, together with more stations as their data allow.
+history and wind supply predictability that the local state lacks; at 24\,h the diurnal cycle
+limits all methods. These results provide a benchmark for models that use NWP forecasts, which we
+will evaluate next with the Met \'Eireann re-forecast and operational archives, together with more
+stations as their data allow.
 
 % ----------------------------------------------------------------------------------------
-\section{Acknowledgements}
-\todo{funding (grant number)}. ERA5 data are provided by the Copernicus Climate Change Service;
-METAR data by the Iowa Environmental Mesonet, Iowa State University.
+\section*{Acknowledgment}
+ERA5 data are provided by the Copernicus Climate Change Service; METAR data by the Iowa
+Environmental Mesonet, Iowa State University.
 \todo{Decide with the supervisors and keep a disclosure of AI assistance, as IEEE requires for
 AI-generated text, e.g.: ``An AI assistant (Claude, Anthropic) was used for code development and
 for drafting parts of the text; the authors reviewed, revised and take responsibility for all
 content.''}
 
 % References do not count towards the 4 pages.
-\IfFileExists{IEEEbib.bst}{\bibliographystyle{IEEEbib}}{\bibliographystyle{ieeetr}}
+\small
+\bibliographystyle{IEEEtranN}
 \bibliography{refs}
 
 \end{document}
