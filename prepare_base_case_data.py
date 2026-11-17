@@ -20,6 +20,10 @@ TARGET_MODE controls how fog labels are derived:
   B  - Low cloud cover and T - Td spread (falls back to A if lcc is absent)
   C  - METAR reports from the Iowa State Mesonet (one station per patch)
 
+Lead times that are not a multiple of the 6 h ERA5 step (e.g. 3 h) are possible with METAR
+labels (mode C): the inputs stay at 00/06/12/18 UTC and the label is the METAR fog state at
+t + lead (03/09/15/21 UTC for 3 h).
+
 Usage:
   python prepare_base_case_data.py --start_year 2011 --end_year 2022 --target_mode C \
       --stations EICK,EIKN --lead_hours 0,6,12,24
@@ -454,7 +458,7 @@ def _download_metar(params, cache_name, attempts=6, first_wait_s=30):
         time.sleep(wait)
 
 
-def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt, window_minutes=30):
+def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt, window_minutes=30, times=None):
     # station_ids_str: one station ID (or a comma-separated list, fog if any reports fog)
     """
     Fog labels from METAR reports (Iowa State Mesonet API) at each time in ds_slice.
@@ -472,7 +476,9 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt, window_m
     stations = [s.strip().upper() for s in station_ids_str.split(',')]
     print(f"  [Mode C] Fetching METAR data for stations: {stations}")
 
-    times = pd.to_datetime(ds_slice['dates'].values)
+    # Label times: the ERA5 times of ds_slice, or explicit times (leads that are not a multiple
+    # of the ERA5 step, e.g. 3 h: inputs at 00/06/12/18 UTC, labels at 03/09/15/21 UTC)
+    times = pd.to_datetime(ds_slice['dates'].values) if times is None else pd.DatetimeIndex(times)
     start_dt = min(times) - timedelta(minutes=window_minutes + 30)
     end_dt   = max(times) + timedelta(days=1)
 
@@ -544,10 +550,17 @@ if __name__ == "__main__":
     times_array = pd.to_datetime(ds["dates"].values)
     n_times = len(times_array)
     step_hours = int(round(np.median(np.diff(times_array.values)) / np.timedelta64(1, 'h')))
-    if any(l % step_hours for l in leads) or any(o % step_hours for o in offsets_hours):
-        raise ValueError(f"Lead and history hours must be multiples of the {step_hours} h data interval")
+    if any(o % step_hours for o in offsets_hours):
+        raise ValueError(f"History hours must be multiples of the {step_hours} h data interval")
+    # Leads on the ERA5 time grid take their labels at ERA5 times; other leads (e.g. 3 h) take
+    # them from METAR at t + lead directly, which only mode C can do.
+    grid_leads = [l for l in leads if l % step_hours == 0]
+    off_grid_leads = [l for l in leads if l % step_hours]
+    if off_grid_leads and args.target_mode != "C":
+        raise SystemExit(f"Leads {off_grid_leads} h are not multiples of the {step_hours} h ERA5 step; "
+                         "only METAR labels (mode C) can be taken at those times")
     offset_steps = [o // step_hours for o in offsets_hours]
-    lead_steps = {l: l // step_hours for l in leads}
+    lead_steps = {l: l // step_hours for l in grid_leads}
 
     years = ([int(y) for y in args.years.split(',')] if args.years
              else range(args.start_year, args.end_year + 1))
@@ -583,18 +596,27 @@ if __name__ == "__main__":
             # Labels for every time any lead needs: from the first input to the last input
             # plus the longest lead (late-December labels come from the next January).
             lab_lo = int(input_idx[0])
-            lab_hi = int(min(input_idx[-1] + max(lead_steps.values()), n_times - 1))
-            label_range = np.arange(lab_lo, lab_hi + 1)
-            ds_label = ds.isel(time=label_range)
-            if args.target_mode == "A":
-                labels = targets_mode_a(ds_label, indices, target_shape, args.fog_threshold_spread)
-            elif args.target_mode == "B":
-                labels = targets_mode_b(ds_label, indices, target_shape, args.fog_threshold_spread)
-            else:
-                labels = targets_mode_c(ds_label, station, args.fog_threshold_vis, args.fog_max_wind_kt, WINDOW_MINUTES)
+            lab_hi = int(min(input_idx[-1] + max(lead_steps.values(), default=0), n_times - 1))
+            labels = None
+            if grid_leads:
+                label_range = np.arange(lab_lo, lab_hi + 1)
+                ds_label = ds.isel(time=label_range)
+                if args.target_mode == "A":
+                    labels = targets_mode_a(ds_label, indices, target_shape, args.fog_threshold_spread)
+                elif args.target_mode == "B":
+                    labels = targets_mode_b(ds_label, indices, target_shape, args.fog_threshold_spread)
+                else:
+                    labels = targets_mode_c(ds_label, station, args.fog_threshold_vis, args.fog_max_wind_kt, WINDOW_MINUTES)
+            # Off-grid leads: one METAR label per input time, at t + lead
+            off_grid_labels = {
+                lead: targets_mode_c(None, station, args.fog_threshold_vis, args.fog_max_wind_kt, WINDOW_MINUTES,
+                                     times=times_array[input_idx] + pd.Timedelta(hours=lead))
+                for lead in off_grid_leads}
 
             # A station-year without any observation gets empty label files and no cubes
-            if (labels['VIS_Cat'].values < 0).all():
+            all_cats = ([labels['VIS_Cat'].values] if labels is not None else []) + \
+                       [l['VIS_Cat'].values for l in off_grid_labels.values()]
+            if all((c < 0).all() for c in all_cats):
                 for path in label_paths(year, station):
                     pd.DataFrame(columns=['InputDate', 'Date', 'Station', 'CubeRow', 'VIS', 'VIS_Cat']).to_csv(path, index=False)
                 print(f"  {key}: no observations at all; empty label files written, no cubes. Skipping.")
@@ -614,14 +636,21 @@ if __name__ == "__main__":
 
             # Labels per lead time
             for lead in leads:
-                lab_idx = input_idx + lead_steps[lead]
-                ok = lab_idx <= lab_hi
-                spacing = (times_array[np.minimum(lab_idx, n_times - 1)] - times_array[input_idx])
-                if (ok & (spacing != pd.Timedelta(hours=lead))).any():
-                    raise ValueError(f"{key}: label times at the wrong spacing (gap in the Zarr time axis)")
-                lab = labels.iloc[np.where(ok, lab_idx - lab_lo, 0)].reset_index(drop=True)
+                if lead in off_grid_labels:
+                    # METAR exists beyond the ERA5 archive, so every input time gets a label time
+                    lab = off_grid_labels[lead]
+                    ok = np.ones(len(input_idx), dtype=bool)
+                    label_months = (times_array[input_idx] + pd.Timedelta(hours=lead)).month
+                else:
+                    lab_idx = input_idx + lead_steps[lead]
+                    ok = lab_idx <= lab_hi
+                    spacing = (times_array[np.minimum(lab_idx, n_times - 1)] - times_array[input_idx])
+                    if (ok & (spacing != pd.Timedelta(hours=lead))).any():
+                        raise ValueError(f"{key}: label times at the wrong spacing (gap in the Zarr time axis)")
+                    lab = labels.iloc[np.where(ok, lab_idx - lab_lo, 0)].reset_index(drop=True)
+                    label_months = times_array[np.minimum(lab_idx, n_times - 1)].month
                 vis_cat = np.where(ok, lab['VIS_Cat'].values, -1)
-                in_season = ok.copy() if months is None else ok & np.isin(times_array[np.minimum(lab_idx, n_times - 1)].month, list(months))
+                in_season = ok.copy() if months is None else ok & np.isin(label_months, list(months))
                 keep = in_season & (vis_cat >= 0)
                 rows = np.where(keep)[0]
                 df = pd.DataFrame({

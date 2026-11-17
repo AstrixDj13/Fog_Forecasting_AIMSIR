@@ -141,12 +141,19 @@ def main():
     # Always the exact-time observation: a windowed label at t would include reports up to
     # t + window, which are not known at the input time.
     if lead > 0:
+        # Observed fog by (station, time) from the exact-time label files. The 0 h labels hold
+        # every input time (00/06/12/18 UTC); the lead's own labels add their label times. For
+        # leads off the 6 h grid (e.g. 3 h, labels at 03/09/15/21 UTC) only the 0 h labels
+        # contain the input times, so they are required there.
         observed = {}
-        obs_dir = target_dir(args.data_dir, lead, "")
-        if tag and not glob.glob(os.path.join(obs_dir, f"target*_{lead}.csv")):
-            raise SystemExit(f"Persistence needs the exact-time labels in {obs_dir} "
-                             f"(prepare_base_case_data.py --fog_window_hours 0)")
-        for path in glob.glob(os.path.join(obs_dir, f"target*_{lead}.csv")):
+        obs_paths = []
+        for d, L in [(target_dir(args.data_dir, 0, ""), 0), (target_dir(args.data_dir, lead, ""), lead)]:
+            obs_paths += glob.glob(os.path.join(d, f"target*_{L}.csv"))
+        if not obs_paths or (lead % 6 and not glob.glob(os.path.join(target_dir(args.data_dir, 0, ""), "target*_0.csv"))):
+            raise SystemExit(f"Persistence needs the exact-time labels at the input times "
+                             f"({target_dir(args.data_dir, 0, '')}; prepare_base_case_data.py --lead_hours 0 "
+                             f"--fog_window_hours 0)")
+        for path in obs_paths:
             t = pd.read_csv(path, dtype={'Date': str, 'Station': str})
             observed.update(zip(zip(t['Station'], t['Date']), t['VIS_Cat'].astype(int)))
         note = "fog at t -> fog at t + lead"

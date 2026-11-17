@@ -16,8 +16,10 @@ TARGET_MODE="C"
 # Fog label stations: one 32x32 patch centred on each, every year used for every station.
 # Cork and Knock only (supervisors' decision, Oct 2026, until a higher-quality station is found)
 STATIONS="EICK,EIKN"
-# Lead times: inputs at t are labelled with fog at t + lead (0 = diagnosis at the input time)
-LEADS="0 6 12 24"
+# Lead times: inputs at t are labelled with fog at t + lead (0 = diagnosis at the input time).
+# Leads off the 6 h ERA5 grid (e.g. 3) take METAR labels at t + lead (03/09/15/21 UTC for 3 h);
+# persistence then needs the 0 h exact-time labels, which earlier runs have prepared.
+LEADS="${LEADS:-0 6 12 24}"
 # Fog label window in hours: 0 = fog reported within +/-30 min of the label time (paper);
 # 3 = fog reported at any time within +/-3 h. Each window has its own label folders
 # (<lead>HOURS, <lead>HOURS_W3); the input cubes are shared.
@@ -46,6 +48,8 @@ CLASS_WEIGHTS="${CLASS_WEIGHTS:-0}"
 VARIANT_TAG=""
 [ "$SELECT_BY" != "val_loss" ] && VARIANT_TAG="${VARIANT_TAG}_${SELECT_BY#val_}"     # _hss or _last
 [ "$CLASS_WEIGHTS" = "1" ] && VARIANT_TAG="${VARIANT_TAG}_cw"
+#   RUN_TAG        optional suffix for the run folder name, e.g. RUN_TAG=_lead3
+VARIANT_TAG="${VARIANT_TAG}${RUN_TAG:-}"
 #   BENCHMARK_RUN  optional run folder to compare against at the end (compare_runs.py),
 #                  e.g. BENCHMARK_RUN=./base_case_output/Run_20261013_104853
 BENCHMARK_RUN="${BENCHMARK_RUN:-}"
