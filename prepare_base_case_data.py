@@ -536,8 +536,83 @@ def targets_mode_c(ds_slice, station_ids_str, threshold_m, max_wind_kt, window_m
     })
     return df
 
+# ─── Labels only, without S3 ─────────────────────────────────────────────────
+def labels_from_existing_cubes(years):
+    """New lead times for station-years whose input cubes already exist (mode C only).
+
+    The cubes hold one row per 6-hourly input time of the year (row i = 1 January 00 UTC +
+    6 h * i), so the input times are known without opening the ERA5 store; they are checked
+    against the existing 0 h label files (InputDate and CubeRow) before any label is written.
+    Returns False, without writing anything, if any station-year still needs ERA5.
+    """
+    if args.target_mode != "C" or args.history_hours.replace(" ", "") != "6,12":
+        return False
+    zero_dir = os.path.join(DATA_DIR, "0HOURS", "TARGET")
+    plan = []
+    for station in stations:
+        for year in years:
+            key = f"{year}_{station}"
+            if not args.overwrite and all(map(os.path.exists, label_paths(year, station))):
+                continue
+            zero = os.path.join(zero_dir, f"target{year}_{station}_0.csv")
+            if not os.path.exists(zero):
+                return False
+            z = pd.read_csv(zero, dtype={'InputDate': str})
+            if len(z) == 0:                                   # recorded earlier as 'no observations'
+                plan.append((station, year, None))
+                continue
+            if not all(map(os.path.exists, cube_paths(key))):
+                return False
+            n_rows = np.load(cube_paths(key)[0], mmap_mode="r").shape[0]
+            inputs = pd.date_range(f"{year}-01-01 00:00", periods=n_rows, freq="6h")
+            if n_rows != 4 * (366 if pd.Timestamp(f"{year}-12-31").dayofyear == 366 else 365) or \
+                    (pd.to_datetime(z['InputDate'], format="%Y%m%d%H").values != inputs[z['CubeRow']].values).any():
+                raise SystemExit(f"{key}: cube rows do not match the 0 h labels' input times; "
+                                 "rebuild with S3 access instead")
+            plan.append((station, year, inputs))
+    print("Input cubes exist for every station-year that needs labels: building labels from METAR "
+          "without opening the ERA5 store")
+    for station, year, inputs in plan:
+        key = f"{year}_{station}"
+        if inputs is None:
+            for path in label_paths(year, station):
+                pd.DataFrame(columns=['InputDate', 'Date', 'Station', 'CubeRow', 'VIS', 'VIS_Cat']).to_csv(path, index=False)
+            print(f"\n{key}: no observations (recorded earlier); empty label files written")
+            continue
+        print(f"\nProcessing {key} (labels only)...")
+        for lead in leads:
+            lab_times = inputs + pd.Timedelta(hours=lead)
+            lab = targets_mode_c(None, station, args.fog_threshold_vis, args.fog_max_wind_kt, WINDOW_MINUTES,
+                                 times=lab_times)
+            vis_cat = lab['VIS_Cat'].values
+            in_season = np.ones(len(inputs), bool) if months is None else np.isin(lab_times.month, list(months))
+            rows = np.where(in_season & (vis_cat >= 0))[0]
+            df = pd.DataFrame({
+                'InputDate': [t.strftime('%Y%m%d%H') for t in inputs[rows]],
+                'Date':      lab['Date'].values[rows],
+                'Station':   station,
+                'CubeRow':   rows,
+                'VIS':       lab['VIS'].values[rows],
+                'VIS_Cat':   vis_cat[rows].astype(int),
+            })
+            path = os.path.join(target_dir(lead), f"target{year}_{station}_{lead}.csv")
+            df.to_csv(path + ".tmp", index=False)
+            os.replace(path + ".tmp", path)
+            n_fog = int((df['VIS_Cat'] == 0).sum())
+            print(f"  Lead {lead:>2} h: {len(df)}/{len(inputs)} samples kept "
+                  f"({int((~in_season).sum())} outside months, {int((in_season & (vis_cat < 0)).sum())} no observation), "
+                  f"{n_fog} fog ({100 * n_fog / max(len(df), 1):.1f}%) -> {path}")
+        print(f"Finished {key}: {len(inputs)} input times.")
+    return True
+
+
 # ─── Main Pipeline ────────────────────────────────────────────────────────────
 if __name__ == "__main__":
+    _years = ([int(y) for y in args.years.split(',')] if args.years
+              else range(args.start_year, args.end_year + 1))
+    if labels_from_existing_cubes(_years):
+        sys.exit(0)
+
     print("Starting Dask LocalCluster...")
     cluster = LocalCluster(n_workers=4, threads_per_worker=2, memory_limit='4GB')
     client = Client(cluster)
