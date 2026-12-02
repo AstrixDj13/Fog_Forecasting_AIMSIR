@@ -616,6 +616,165 @@ for ax, split, title in zip(axes, ["training", "validation", "testing"], ["Train
 axes[0].set_ylabel("HSS (single models, ±3 h labels)"); axes[0].legend(frameon=False, fontsize=7.5)
 fig.tight_layout(); fig.savefig(os.path.join(FIG, "r10_splits.png"), dpi=200); plt.close(fig)
 
+# ======================= Run 11 data and figures (+3 h lead, exact-time labels, 5 seeds) =======================
+R11 = os.path.join(BO, "Run_20261117_163345_lead3")
+R11_L = os.path.join(R11, "lead_3h_w0")
+R11_E3 = os.path.join(R11, "ensemble_seeds_1-3", "lead_3h_w0")     # seeds 1-3 only, comparable with Run 7's 3-seed ensembles
+r11_boot = pd.read_csv(os.path.join(R11_L, "bootstrap_ci.csv"))
+r11_boot3 = pd.read_csv(os.path.join(R11_E3, "bootstrap_ci.csv"))
+r11_ls = pd.read_csv(os.path.join(R11, "lead_summary.csv"))
+
+def r11b(quantity, split, station="all", three=False):
+    b = r11_boot3 if three else r11_boot
+    return b[(b.quantity == quantity) & (b.split == split) & (b.station == station)
+             & b.thresholds.isin(["global", "fixed"])].iloc[0]
+
+def r11diff(quantity, split, station="all", three=False):
+    r = r11b(quantity, split, station, three)
+    s_ = f"{r.HSS:+.3f} [{r.ci_low:+.2f}, {r.ci_high:+.2f}]"
+    return f"<b>{s_}</b>" if r.ci_low > 0 or r.ci_high < 0 else s_
+
+# the bootstrap point scores must reproduce the pipeline's lead summary
+for _sp in ("validation", "testing"):
+    _ls = r11_ls[(r11_ls.method == "FogNet ensemble") & (r11_ls.split == _sp) & (r11_ls.station == "all")
+                 & (r11_ls.thresholds == "global") & (r11_ls.source == "bootstrap")]
+    assert len(_ls) == 0 or abs(_ls.HSS_mean.iloc[0] - r11b("FogNet ensemble", _sp).HSS) < 1e-9
+# 3-seed folder: copies of seeds 1-3 of the run, identical predictions
+for _s in (1, 2, 3):
+    assert pd.read_csv(os.path.join(R11_E3, f"seed_{_s}", "predictions.csv")).equals(
+        pd.read_csv(os.path.join(R11_L, f"seed_{_s}", "predictions.csv")))
+
+r11_seeds = []
+for _s in range(1, 6):
+    _j = _json.load(open(os.path.join(R11_L, f"seed_{_s}", "run_summary.json")))
+    _h = pd.read_csv(os.path.join(R11_L, f"seed_{_s}", "training_history.csv"))
+    r11_seeds.append({"seed": _s, "best": _j["best_epoch"], "run": _j["epochs_run"], "thr": _j["threshold"],
+                      "lr_cut": int((_h.learning_rate < 0.0009 * 0.999).sum())})
+r11_seeds = pd.DataFrame(r11_seeds)
+r11_pr = pd.read_csv(os.path.join(R11_L, "seed_summary_per_run.csv"))
+
+def r11_seed_hss(seed, split):
+    return r11_pr[(r11_pr.run == f"seed_{seed}") & (r11_pr.split == split)].HSS.iloc[0]
+
+# samples and fog cases by label hour: 0 h labels (Run 7) and 3 h labels (Run 11), test year
+def label_hours(path):
+    e = pd.read_csv(path, dtype={"Date": str})
+    e = e.assign(hr=e.Date.str[-2:] + " UTC", fog=e.VIS_Cat == 0)
+    return e.groupby(["split", "Station", "hr"]).agg(n=("fog", "size"), fog=("fog", "sum")).reset_index()
+r11_hours = pd.concat([label_hours(os.path.join(R7, "lead_0h_w0", "seed_1", "predictions.csv")).assign(lead=0),
+                       label_hours(os.path.join(R11_L, "seed_1", "predictions.csv")).assign(lead=3)])
+R11_TEST_FOG = {L: int(r11_hours[(r11_hours.lead == L) & (r11_hours.split == "testing")].fog.sum()) for L in (0, 3)}
+R11_KNOCK_NIGHT = r11_hours[(r11_hours.lead == 3) & (r11_hours.Station == "EIKN") & r11_hours.hr.isin(["03 UTC", "21 UTC"])
+                            & (r11_hours.split == "testing")].n.sum()
+
+# Run 11b: the same 3 h task without early stopping (50 epochs, final model), compared with Run 11 by paired bootstrap
+R11B = os.path.join(BO, "Run_20261117_233448_last_lead3")
+R11B_L = os.path.join(R11B, "lead_3h_w0")
+r11b_cmp5 = pd.read_csv(os.path.join(R11B, "comparison_vs_Run_20261117_163345_lead3.csv"))
+r11b_cmp3 = pd.read_csv(os.path.join(R11B, "ensemble_seeds_1-3", "comparison_vs_ensemble_seeds_1-3.csv"))
+r11b_boot = pd.read_csv(os.path.join(R11B_L, "bootstrap_ci.csv"))
+r11b_boot3 = pd.read_csv(os.path.join(R11B, "ensemble_seeds_1-3", "lead_3h_w0", "bootstrap_ci.csv"))
+for _s in (1, 2, 3):
+    assert pd.read_csv(os.path.join(R11B, "ensemble_seeds_1-3", "lead_3h_w0", f"seed_{_s}", "predictions.csv")).equals(
+        pd.read_csv(os.path.join(R11B_L, f"seed_{_s}", "predictions.csv")))
+
+def r11bb(quantity, split, three=False):
+    b = r11b_boot3 if three else r11b_boot
+    return b[(b.quantity == quantity) & (b.split == split) & (b.station == "all")
+             & b.thresholds.isin(["global", "fixed"])].iloc[0]
+
+def r11bdiff_ref(quantity, split, three=False):
+    r = r11bb(quantity, split, three)
+    s_ = f"{r.HSS:+.3f} [{r.ci_low:+.2f}, {r.ci_high:+.2f}]"
+    return f"<b>{s_}</b>" if r.ci_low > 0 or r.ci_high < 0 else s_
+
+def r11bcmp_row(quantity, split, three=False, thr="global"):
+    c = r11b_cmp3 if three else r11b_cmp5
+    return c[(c.quantity == quantity) & (c.split == split) & (c.thresholds == thr)].iloc[0]
+
+def r11bcmp(quantity, split, three=False, thr="global"):
+    r = r11bcmp_row(quantity, split, three, thr)
+    s_ = f"{r.benchmark_HSS:.3f} → {r.variant_HSS:.3f}, {r.difference:+.3f} [{r.ci_low:+.2f}, {r.ci_high:+.2f}]"
+    return f"<b>{s_}</b>" if r.ci_low > 0 or r.ci_high < 0 else s_
+
+_pr11b = pd.read_csv(os.path.join(R11B_L, "seed_summary_per_run.csv"))
+r11b_seeds = []
+for _s in range(1, 6):
+    _h = pd.read_csv(os.path.join(R11B_L, f"seed_{_s}", "training_history.csv"))
+    r11b_seeds.append({"seed": _s, "min_loss": int(_h.epoch[_h.val_loss.idxmin()]),
+                       "first_cut": int(_h.epoch[_h.learning_rate < 0.0009 * 0.999].min()),
+                       **{sp: _pr11b[(_pr11b.run == f"seed_{_s}") & (_pr11b.split == sp)].HSS.iloc[0]
+                          for sp in ("training", "validation", "testing")}})
+r11b_seeds = pd.DataFrame(r11b_seeds)
+R11B_LATER = int((r11b_seeds.min_loss.values > r11_seeds.run.values).sum())
+
+# HSS against lead time with the new 3 h point (single threshold; Run 7 at 0/6/12 h, Run 11 at 3 h)
+fig, axes = plt.subplots(1, 2, figsize=(9.4, 3.6), sharey=True)
+LEADS11 = [0, 3, 6, 12]
+for ax, split, title in [(axes[0], "validation", "Validation (2018, 2020)"), (axes[1], "testing", "Test (2022)")]:
+    def series(method7, method11, boot=True):
+        out = []
+        for L in LEADS11:
+            if L == 3:
+                out.append(r11b(method11, split, three=method11 == "FogNet ensemble").HSS)
+            else:
+                r = r7re(method7, L, 0, split, boot=boot)
+                out.append(np.nan if r is None else r.HSS_mean)
+        return out
+    for m7, m11, col, mk, lab in [("FogNet ensemble", "FogNet ensemble", "#123a6b", "D", "FogNet ensemble (3 seeds)"),
+                                  ("Logistic regression", "Logistic regression", ORANGE, "s", "logistic regression"),
+                                  ("Persistence", "Persistence", GREEN, "^", "persistence"),
+                                  ("Dew-point rule", "Dew-point rule", "#8e44ad", "v", "dew-point rule")]:
+        y = series(m7, m11, boot=(m7 == "FogNet ensemble"))
+        ax.plot(LEADS11, y, color=col, marker=mk, lw=1.3, label=lab, alpha=1 if "FogNet" in lab else 0.8)
+        ax.plot([3], [y[1]], marker=mk, color=col, ms=10, mfc="none", ls="")
+    ax.axvspan(2, 4, color="#eeeeee", zorder=0)
+    ax.axhline(0, color="k", lw=0.6); ax.set_xticks(LEADS11); ax.set_xlabel("Lead time (h)"); ax.set_title(title, fontsize=9.5)
+    ax.grid(alpha=0.3)
+axes[0].set_ylabel("HSS (pooled, single threshold)")
+handles, labels = axes[1].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=4, frameon=False, fontsize=7.5)
+fig.tight_layout(rect=(0, 0.09, 1, 1)); fig.savefig(os.path.join(FIG, "r11_hss_vs_lead.png"), dpi=200); plt.close(fig)
+
+# ======================= Post-hoc combination of FogNet with the observation at t =======================
+RCOMB = os.path.join(BO, "Combination_obs_20261201")
+comb = pd.read_csv(os.path.join(RCOMB, "combination.csv"))
+comb_k = pd.read_csv(os.path.join(RCOMB, "combination_coefficients.csv"))
+COMB_LEADS = [3, 6, 12]
+
+def combr(L, split, q):
+    return comb[(comb.lead == L) & (comb.split == split) & (comb.quantity == q)].iloc[0]
+
+def combci(L, split, q):
+    r = combr(L, split, q)
+    s_ = f"{r.HSS:+.3f} [{r.ci_low:+.2f}, {r.ci_high:+.2f}]"
+    return f"<b>{s_}</b>" if r.ci_low > 0 or r.ci_high < 0 else s_
+
+def combk(L, model="Combination"):
+    return comb_k[(comb_k.lead == L) & (comb_k.model == model)].iloc[0]
+
+# FogNet ensemble minus persistence on the persistence samples must reproduce the bootstrap files of Runs 7 and 11
+for _L, _b in [(3, r11_boot3), (6, pd.read_csv(os.path.join(R7RE, "lead_6h_w0", "bootstrap_ci.csv"))),
+               (12, pd.read_csv(os.path.join(R7RE, "lead_12h_w0", "bootstrap_ci.csv")))]:
+    for _sp in ("validation", "testing"):
+        _d = _b[(_b.quantity == "FogNet ensemble - Persistence") & (_b.split == _sp) & (_b.station == "all")
+                & (_b.thresholds == "global")].HSS.iloc[0]
+        assert abs((combr(_L, _sp, "FogNet ensemble").HSS - combr(_L, _sp, "Persistence").HSS) - _d) < 1e-9, (_L, _sp)
+
+fig, axes = plt.subplots(1, 2, figsize=(9.0, 3.0), sharey=True)
+for ax, split, title in [(axes[0], "validation", "Validation (2018, 2020)"), (axes[1], "testing", "Test (2022)")]:
+    for i, (q, col, lab) in enumerate([("Persistence", GREEN, "persistence"), ("FogNet ensemble", "#123a6b", "FogNet ensemble"),
+                                       ("Combination", RED, "FogNet + observation at t")]):
+        rr = [combr(L, split, q) for L in COMB_LEADS]
+        ax.bar([L + (i - 1) * 0.5 for L in COMB_LEADS], [v.HSS for v in rr], width=0.5, color=col, alpha=0.85, label=lab,
+               yerr=[[v.HSS - v.ci_low for v in rr], [v.ci_high - v.HSS for v in rr]], capsize=2, error_kw={"lw": 0.8})
+    ax.set_xticks(COMB_LEADS); ax.set_xticklabels([f"{L} h" for L in COMB_LEADS]); ax.set_title(title, fontsize=9.5)
+    ax.grid(alpha=0.3, axis="y"); ax.axhline(0, color="k", lw=0.6)
+axes[0].set_ylabel("HSS (persistence samples)")
+handles, labels = axes[1].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=7.5)
+fig.tight_layout(rect=(0, 0.08, 1, 1)); fig.savefig(os.path.join(FIG, "comb_obs.png"), dpi=200); plt.close(fig)
+
 # synthesis figure across all runs
 fig, ax = plt.subplots(figsize=(9.6, 3.0))
 names = ["Run 0", "Run 1", "Run 2", "Run 3", "Run 4", "Run 5", "Run 6", "Run 7", "Run 8a", "Run 8b", "Run 9"]
@@ -711,12 +870,12 @@ story += [Spacer(1, 5 * cm),
           P("A research log of the FogNet baseline for fog prediction at Irish airports from ERA5 reanalysis",
             ParagraphStyle("BS", parent=B, fontSize=13, leading=17, alignment=1, textColor=colors.HexColor("#444444"))),
           Spacer(1, 1.2 * cm),
-          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 9 November 2026",
+          P("Debjit Majumder<br/>PhD project, University College Dublin, with Met Éireann<br/>29 September - 1 December 2026",
             ParagraphStyle("BA", parent=B, fontSize=11, leading=16, alignment=1)),
           Spacer(1, 2.5 * cm),
           P("Detailed edition. Part I documents the methods shared by all experiments; Part II records each training run as "
             "a chapter, in the order they were carried out; Part III draws the results together. Runs 0-4 were later found to "
-            "use the wrong geographic region (Chapter 10) and are kept as a record; Runs 5-10 hold the valid results. "
+            "use the wrong geographic region (Chapter 10) and are kept as a record; Runs 5-11 hold the valid results. "
             "Definitions of all terms are collected in Appendix E.",
             ParagraphStyle("BI", parent=B, fontSize=9.5, leading=13, alignment=1, textColor=colors.HexColor("#555555"))),
           PageBreak(), P("Contents", CH)]
@@ -775,6 +934,7 @@ story.append(table([
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "26-29 Oct", "Training variants: epoch by validation HSS; plus class weights", "<b>Valid</b>"],
     ["9", "Run_20261030_185302_last", "30 Oct-2 Nov", "No early stopping (50 epochs, final model); exact-time labels", "<b>Valid</b>"],
     ["10", "Run_20261105_124700_last", "5-8 Nov", "No early stopping with ±3 h labels (confirmation of Run 9)", "<b>Valid</b>"],
+    ["11", "Run_20261117_163345_lead3, Run_20261117_233448_last_lead3", "17-18 Nov", "3 h lead time, exact-time labels (labels at 03/09/15/21 UTC), 5 seeds; with early stopping and with 50 epochs", "<b>Valid</b>"],
 ], [1.0 * cm, 4.3 * cm, 1.7 * cm, W - 9.6 * cm, 2.6 * cm]))
 story.append(P("1.5 How to read this log", H2))
 story.append(P("Each run chapter follows the same structure: <b>motivation</b> (why the run was made), <b>configuration</b> "
@@ -2113,13 +2273,261 @@ paper_notes([
     "The 12 h advantage over logistic regression and persistence holds in every training variant and both label definitions.",
 ])
 
+chapter("Run 11 - 3 h lead time with exact-time labels, with and without early stopping "
+        "(Run_20261117_163345_lead3, Run_20261117_233448_last_lead3)")
+story.append(status_box("valid", "<b>Status: valid.</b> Paper-faithful FogNet (early stopping on validation loss) at a new lead "
+                                 "time of 3 h, exact-time labels, seeds 1-5; same inputs, splits, thresholds rule and "
+                                 "evaluation as Run 7. Run 11b repeats it without early stopping (50 epochs, final model)."))
+story.append(P("Motivation", H2))
+story += bullets([
+    "The Met Éireann supervisor asked for forecasts at +3, +6 and +12 h with labels at the exact target time (fog within "
+    "±30 min), expecting the configuration to do better at short range. 6 and 12 h with exact-time labels exist (Run 7); "
+    "3 h was new.",
+    "3 h is not on the 6-hourly ERA5 grid: inputs stay at 00, 06, 12 and 18 UTC, and the labels are METAR reports at "
+    "03, 09, 15 and 21 UTC.",
+])
+story.append(P("Configuration", H2))
+story += bullets([
+    "LEADS=3 FOG_WINDOWS=0 SEEDS=\"1 2 3 4 5\" RUN_TAG=_lead3; otherwise as Run 7 (paper hyperparameters, early stopping on "
+    "validation loss with patience 5, unweighted loss, threshold maximising HSS on training data).",
+    "Code changes (git commit 9b1c8e5 and the one before it): labels for lead times off the 6 h grid taken from METAR at input "
+    "time + lead; labels for new lead times built from the existing input cubes without the ERA5 store; persistence uses the "
+    "0 h exact-time observation at the input time, because no 3 h label falls on an input time.",
+    f"17 November 16:33 to 23:34 UTC (7.0 h, 5 models). Epochs run: {', '.join(str(v) for v in r11_seeds.run)} (best "
+    f"{', '.join(str(v) for v in r11_seeds.best)}); as in Run 7 the learning-rate cut never acted "
+    f"({int(r11_seeds.lr_cut.sum())} reduced-rate epochs).",
+    "For comparison with Run 7's 3-seed ensembles, the ensemble of seeds 1-3 was scored separately "
+    "(ensemble_seeds_1-3/, same bootstrap); the 5-seed ensemble is reported alongside.",
+    "Run 11b (Run_20261117_233448_last_lead3): the same with SELECT_BY=last (50 epochs, final model), launched straight "
+    "after Run 11; 17 November 23:34 to 18 November 21:44 UTC (22.2 h). Compared with Run 11 by compare_runs.py on "
+    "identical samples, for all five seeds and for seeds 1-3.",
+])
+
+story.append(P("A different sample set", H2))
+rows = [["Label hour", "Cork test (fog)", "Knock test (fog)", "", "Label hour", "Cork test (fog)", "Knock test (fog)"]]
+h0 = r11_hours[(r11_hours.lead == 0) & (r11_hours.split == "testing")]
+h3 = r11_hours[(r11_hours.lead == 3) & (r11_hours.split == "testing")]
+def _cell(h, st, hr):
+    r = h[(h.Station == st) & (h.hr == hr)]
+    return f"{int(r.n.iloc[0])} ({int(r.fog.iloc[0])})" if len(r) else "0 (0)"
+for a, b in zip(["00 UTC", "06 UTC", "12 UTC", "18 UTC"], ["03 UTC", "09 UTC", "15 UTC", "21 UTC"]):
+    rows.append([a, _cell(h0, "EICK", a), _cell(h0, "EIKN", a), "", b, _cell(h3, "EICK", b), _cell(h3, "EIKN", b)])
+rows.append(["<b>0 h labels</b>", "", f"<b>{R11_TEST_FOG[0]} fog</b>", "", "<b>3 h labels</b>", "", f"<b>{R11_TEST_FOG[3]} fog</b>"])
+story.append(table(rows, [2.0 * cm, 2.9 * cm, 2.9 * cm, 0.6 * cm, 2.0 * cm, 2.9 * cm, W - 13.3 * cm]))
+story.append(P("Table 17.1. Test-year samples (fog cases) by label hour: exact-time labels at the input times (0 h, also the "
+               "6 h label times) and at input + 3 h. Knock reports only during opening hours.", CAP))
+story += bullets([
+    f"Knock has few reports at 03 and 21 UTC ({R11_KNOCK_NIGHT} test samples, against 354 at 09 UTC), so the 3 h task loses Knock's "
+    "early-morning fog peak at 06 UTC (42 of the 96 test fog cases at 0 and 6 h). The 3 h test year has "
+    f"{R11_TEST_FOG[3]} fog cases, mostly Cork at night and Knock at 09 UTC.",
+    "The 3 h scores therefore come from a different mix of stations and times of day than those at 0, 6 and 12 h; they are "
+    "not a point on the same curve, and a lower 3 h score does not mean that skill dips at 3 h.",
+])
+
+story.append(P("Results", H2))
+rows = [["Forecast", "Validation", "Test", "Validation (5 seeds)", "Test (5 seeds)"]]
+fn_sd = {sp: np.std([r11_seed_hss(s_, sp) for s_ in (1, 2, 3)], ddof=1) for sp in ("validation", "testing")}
+fn_sd5 = {sp: np.std([r11_seed_hss(s_, sp) for s_ in range(1, 6)], ddof=1) for sp in ("validation", "testing")}
+rows.append(["FogNet (single models)"] + [pm(r11b("FogNet", sp, three=True).HSS, fn_sd[sp]) for sp in ("validation", "testing")]
+            + [pm(r11b("FogNet", sp).HSS, fn_sd5[sp]) for sp in ("validation", "testing")])
+for q in ["FogNet ensemble", "Logistic regression", "Dew-point rule", "Persistence"]:
+    cells = []
+    for three in (True, False):
+        for sp in ("validation", "testing"):
+            r = r11b(q, sp, three=three)
+            cells.append(f"{r.HSS:.3f} [{r.ci_low:.2f}, {r.ci_high:.2f}]")
+    rows.append([q] + cells)
+story.append(table(rows, [3.6 * cm] + [(W - 3.6 * cm) / 4] * 4))
+story.append(P("Table 17.2. Pooled HSS at 3 h (single threshold; persistence on samples with an observation at the input "
+               "time) with 95% day-block intervals. Left: seeds 1-3, as in Run 7; right: all five seeds. The references do "
+               "not depend on the seeds.", CAP))
+rows = [["Difference", "Validation", "Test", "Validation (5 seeds)", "Test (5 seeds)"]]
+for ref in ["Logistic regression", "Persistence", "Dew-point rule"]:
+    rows.append([f"Ensemble − {ref.lower()}"] + [r11diff(f"FogNet ensemble - {ref}", sp, three=True) for sp in ("validation", "testing")]
+                + [r11diff(f"FogNet ensemble - {ref}", sp) for sp in ("validation", "testing")])
+story.append(table(rows, [3.6 * cm] + [(W - 3.6 * cm) / 4] * 4))
+story.append(P("Table 17.3. Paired differences of the FogNet ensemble at 3 h; bold: interval excludes zero.", CAP))
+story.append(figure(os.path.join(FIG, "r11_hss_vs_lead.png"), "Figure 17.1. HSS against lead time with the new 3 h results "
+                    "(shaded, open markers; Run 11, seeds 1-3) between Run 7's 0, 6 and 12 h. The 3 h samples differ "
+                    "(Table 17.1), so the lines through 3 h only guide the eye.", max_h=7.0 * cm))
+rows = [["Seed", "Epochs (best)", "Threshold", "Train HSS", "Validation HSS", "Test HSS"]]
+for r in r11_seeds.itertuples():
+    rows.append([str(r.seed), f"{r.run} ({r.best})", f"{r.thr:.3f}"] +
+                [f"{r11_seed_hss(r.seed, sp):.3f}" for sp in ("training", "validation", "testing")])
+story.append(table(rows, [1.2 * cm, 2.6 * cm, 2.2 * cm] + [(W - 6.0 * cm) / 3] * 3))
+story.append(P("Table 17.4. The five single models.", CAP))
+rows = [["Station (test)", "Ensemble (5)", "Logistic regression", "Persistence diff.", "Dew-point rule"]]
+for st, lab in [("EICK", "Cork"), ("EIKN", "Knock")]:
+    rows.append([lab, f"{r11b('FogNet ensemble', 'testing', st).HSS:.3f}", r11diff("FogNet ensemble - Logistic regression", "testing", st),
+                 r11diff("FogNet ensemble - Persistence", "testing", st), r11diff("FogNet ensemble - Dew-point rule", "testing", st)])
+story.append(table(rows, [2.6 * cm, 2.4 * cm] + [(W - 5.0 * cm) / 3] * 3))
+story.append(P("Table 17.5. Per-station test scores of the 5-seed ensemble and its differences to the references (each "
+               "station scored with the pooled threshold).", CAP))
+
+story.append(P("Interpretation", H2))
+e3t, e3v = r11b("FogNet ensemble", "testing", three=True), r11b("FogNet ensemble", "validation", three=True)
+pt, pv = r11b("Persistence", "testing"), r11b("Persistence", "validation")
+story.append(P("Persistence is the reference to beat at 3 h", H3))
+story += bullets([
+    f"Fog observed at the input time is still present 3 h later in many cases (Cork at night, Knock in the morning), so "
+    f"persistence scores {pt.HSS:.3f} on test and {pv.HSS:.3f} on validation, its best at any lead time (6 h: 0.217 and "
+    f"0.192). The FogNet ensemble ties it ({e3t.HSS:.3f} and {e3v.HSS:.3f}; differences "
+    f"{r11b('FogNet ensemble - Persistence', 'testing', three=True).HSS:+.3f} and "
+    f"{r11b('FogNet ensemble - Persistence', 'validation', three=True).HSS:+.3f}, intervals of about ±0.1).",
+    "FogNet does not see the 0 h observation: it reaches persistence's skill from the reanalysis alone. Giving it the "
+    "observation at the input time, or combining both, is the obvious way to go beyond persistence at short range.",
+])
+story.append(P("FogNet beats the local references", H3))
+story += bullets([
+    f"The ensemble beats logistic regression at the station grid point on both splits (test "
+    f"{r11diff('FogNet ensemble - Logistic regression', 'testing', three=True)}, validation "
+    f"{r11diff('FogNet ensemble - Logistic regression', 'validation', three=True)}) and the dew-point rule by more "
+    f"(test {r11diff('FogNet ensemble - Dew-point rule', 'testing', three=True)}). The pattern is that of 6 h: the local "
+    "state at the input time loses value within a few hours, while spatial context and the 12 h history keep it.",
+    f"The dew-point rule already falls from 0.370 at 0 h to {r11b('Dew-point rule', 'testing').HSS:.3f} at 3 h on test: "
+    "near-saturation at the issue time says little about fog three hours later.",
+])
+story.append(P("Five seeds", H3))
+story += bullets([
+    f"Seeds 1-3 score 0.277-0.283 on test, seeds 4 and 5 0.311 and 0.358: the spread over seeds (sd "
+    f"{fn_sd5['testing']:.3f}) is about a third of the bootstrap interval half-width. The 5-seed ensemble "
+    f"({r11b('FogNet ensemble', 'testing').HSS:.3f} test, {r11b('FogNet ensemble', 'validation').HSS:.3f} validation) "
+    f"is within 0.01 of the 3-seed one; extra seeds do not change the conclusions.",
+])
+story.append(P("Answer to the question asked", H3))
+story += bullets([
+    "With exact-time labels FogNet has skill at 3 h (test HSS about 0.30, validation 0.42), beats the single-point "
+    "references and ties persistence. It does not do better than at 6 h (0.37 test), but the two scores describe different "
+    "samples (Table 17.1); on comparable references FogNet's margin is larger at 6 h, where persistence has decayed.",
+])
+story.append(CondPageBreak(6 * cm))
+story.append(P("Without early stopping (Run 11b)", H2))
+rows = [["Quantity", "Validation", "Test", "Validation (seeds 1-3)", "Test (seeds 1-3)"]]
+for q, qlab in [("mean of seeds", "Single models"), ("ensemble", "Ensemble")]:
+    rows.append([qlab] + [r11bcmp(q, sp) for sp in ("validation", "testing")]
+                + [r11bcmp(q, sp, three=True) for sp in ("validation", "testing")])
+story.append(table(rows, [2.4 * cm] + [(W - 2.4 * cm) / 4] * 4))
+story.append(P("Table 17.6. HSS of Run 11 (early stopping) → Run 11b (50 epochs) and the paired difference with 95% day-block "
+               "interval (single threshold; left: 5 seeds, right: seeds 1-3); bold: interval excludes zero.", CAP))
+rows = [["Seed", "Lowest val. loss (epoch)", "Run 11 stopped", "First LR cut", "Train HSS", "Validation HSS", "Test HSS"]]
+for r, r0 in zip(r11b_seeds.itertuples(), r11_seeds.itertuples()):
+    rows.append([str(r.seed), str(r.min_loss), str(r0.run), str(r.first_cut)]
+                + [f"{r11_seed_hss(r.seed, sp):.3f} → {getattr(r, sp):.3f}" for sp in ("training", "validation", "testing")])
+story.append(table(rows, [1.0 * cm, 2.9 * cm, 2.2 * cm, 2.0 * cm] + [(W - 8.1 * cm) / 3] * 3))
+story.append(P("Table 17.7. Training dynamics of Run 11b and single-model HSS, Run 11 → Run 11b.", CAP))
+rows = [["Run 11b ensemble", "Validation", "Test", "Validation (seeds 1-3)", "Test (seeds 1-3)"]]
+for ref in ["Logistic regression", "Persistence", "Dew-point rule"]:
+    rows.append([f"Ensemble − {ref.lower()}"] + [r11bdiff_ref(f"FogNet ensemble - {ref}", sp) for sp in ("validation", "testing")]
+                + [r11bdiff_ref(f"FogNet ensemble - {ref}", sp, three=True) for sp in ("validation", "testing")])
+story.append(table(rows, [3.6 * cm] + [(W - 3.6 * cm) / 4] * 4))
+story.append(P("Table 17.8. Run 11b ensemble against the references at 3 h (single threshold); bold: interval excludes zero.", CAP))
+story += bullets([
+    f"As in Runs 9 and 10, the learning-rate cut acted in every model (first cut at epochs "
+    f"{r11b_seeds.first_cut.min()}-{r11b_seeds.first_cut.max()}) and the lowest validation loss came after Run 11's stopping "
+    f"point in {R11B_LATER} of 5 models. Training HSS rose from about 0.46 to 0.56; validation and test HSS of single models "
+    "hardly moved.",
+    f"The ensemble moves in opposite directions on the two splits: on test it gains "
+    f"({r11bcmp_row('ensemble', 'testing').difference:+.3f} with 5 seeds, "
+    f"{r11bcmp_row('ensemble', 'testing', True).difference:+.3f} with 3), on validation it loses "
+    f"({r11bcmp_row('ensemble', 'validation').difference:+.3f} and {r11bcmp_row('ensemble', 'validation', True).difference:+.3f}). "
+    "No test interval excludes zero; the 3-seed validation loss just does. This is the pattern of Runs 9-10: no reliable "
+    "ensemble gain from longer training.",
+    "Against the references the picture is the same, slightly weaker on validation without early stopping: the ensemble "
+    "beats the dew-point rule everywhere; it ties persistence except for the 3-seed ensemble on validation, which "
+    "persistence beats (-0.076 [-0.15, -0.00]); against logistic regression the margin excludes zero on test in both "
+    "runs and on validation only with early stopping.",
+])
+story.append(P("Decision", H3))
+story += bullets([
+    "The paper-faithful FogNet with early stopping stays the configuration at 3 h too, as at 0-24 h (Runs 9-10). The "
+    "test gain of the 50-epoch ensemble in this one run is not supported by validation and is not used.",
+])
+story.append(CondPageBreak(5 * cm))
+paper_notes([
+    "At 3 h (exact-time labels, labels at 03/09/15/21 UTC) the FogNet ensemble ties persistence (test HSS about 0.31 vs "
+    "0.32) and beats logistic regression and the dew-point rule; the label times differ from the 6-hourly grid, and Knock "
+    "contributes almost no night-time samples, so 3 h is not directly comparable with 0/6/12 h.",
+    "If 3 h is added to Table 1 of the IGARSS draft, the caption must state the different label times and sample set.",
+    "Training without early stopping does not change the 3 h conclusions (ensemble +0.03 to +0.07 on test, -0.03 to -0.05 "
+    "on validation, intervals mostly including zero), consistent with Runs 9-10.",
+])
+
+chapter("FogNet combined with the observation at the issue time (Combination_obs_20261201)")
+story.append(status_box("valid", "<b>Status: valid, inconclusive.</b> Post-hoc analysis of saved predictions (Runs 7 and 11); "
+                                 "no retraining. Asked for by the Met Éireann supervisor after the +3/+6/+12 h summary."))
+story.append(P("Motivation", H2))
+story += bullets([
+    "At 3 h the FogNet ensemble ties persistence (Run 11). FogNet never sees the fog observation at the issue time, which is "
+    "all persistence uses. Does FogNet add information to that observation, i.e. would a forecaster with both do better?",
+    "The supervisor approved reporting +3 h as it is in the IGARSS draft (done 1 December: Table 1 column, Figure 1 open "
+    "markers, label hours stated) and asked to see this combination if worthwhile. It was chosen because it needs no "
+    "retraining and keeps FogNet paper-faithful.",
+])
+story.append(P("Method", H2))
+story += bullets([
+    "combine_with_observation.py: logistic regression of fog at t + lead on logit(FogNet ensemble P(fog)) and the observed "
+    "fog state at t (0/1), fitted on the training years; threshold maximising HSS on the training years. Ensembles of "
+    "seeds 1-3 (Run 7 re-evaluated for 6 and 12 h, ensemble_seeds_1-3 of Run 11 for 3 h); exact-time labels.",
+    "Scored on the persistence samples (observation at t exists) against the FogNet ensemble and persistence, with the "
+    "paired day-block bootstrap (2000 resamples). FogNet's training-year probabilities are in-sample, so the combination "
+    "was also fitted on the validation years and scored on the test year as a check.",
+])
+story.append(P("Results", H2))
+rows = [["Lead", "Split", "Fog", "Persistence", "FogNet ens.", "Combined", "Comb. − FogNet", "Comb. − persistence"]]
+for L in COMB_LEADS:
+    for split, lab in [("validation", "Validation"), ("testing", "Test")]:
+        rows.append([f"{L} h" if split == "validation" else "", lab, str(int(combr(L, split, "Persistence").fog)),
+                     f3(combr(L, split, "Persistence").HSS), f3(combr(L, split, "FogNet ensemble").HSS),
+                     f3(combr(L, split, "Combination").HSS), combci(L, split, "Combination - FogNet ensemble"),
+                     combci(L, split, "Combination - Persistence")])
+    q = "Combination (fitted on validation)"
+    rows.append(["", "Test, fit on val.", "", "", "", f3(combr(L, "testing", q).HSS), combci(L, "testing", f"{q} - FogNet ensemble"),
+                 combci(L, "testing", f"{q} - Persistence")])
+story.append(table(rows, [1.0 * cm, 2.4 * cm, 1.0 * cm, 1.9 * cm, 1.9 * cm, 1.9 * cm] + [(W - 10.1 * cm) / 2] * 2))
+story.append(P("Table 18.1. HSS on the persistence samples (pooled, one threshold) and paired differences with 95% "
+               "intervals; bold: interval excludes zero.", CAP))
+rows = [["Lead", "Weight of logit(FogNet)", "Weight of observation at t", "Same, fitted on validation"]]
+for L in COMB_LEADS:
+    rows.append([f"{L} h", f"{combk(L).coef_logit_fognet:.2f}", f"{combk(L).coef_obs_t:.2f}",
+                 f"{combk(L, 'Combination (fitted on validation)').coef_logit_fognet:.2f} / "
+                 f"{combk(L, 'Combination (fitted on validation)').coef_obs_t:.2f}"])
+story.append(table(rows, [1.4 * cm, 4.0 * cm, 4.0 * cm, W - 9.4 * cm]))
+story.append(P("Table 18.2. Fitted coefficients of the combination (log-odds scale).", CAP))
+story.append(figure(os.path.join(FIG, "comb_obs.png"), "Figure 18.1. HSS of persistence, the FogNet ensemble and the "
+                    "combination on identical samples (error bars: 95% intervals).", max_h=6.5 * cm))
+story.append(P("Interpretation", H2))
+story += bullets([
+    f"<b>3 h:</b> on validation the combination beats FogNet ({combci(3, 'validation', 'Combination - FogNet ensemble')}) "
+    f"persistence by a borderline margin ({combci(3, 'validation', 'Combination - Persistence')}); on the test year all three are within "
+    f"0.02 (combination − FogNet {combci(3, 'testing', 'Combination - FogNet ensemble')}). With "
+    f"{int(combr(3, 'testing', 'Persistence').fog)} test fog cases the test year cannot separate them; the validation years "
+    f"have {int(combr(3, 'validation', 'Persistence').fog)}. Suggestive, not conclusive.",
+    f"<b>6 and 12 h:</b> the combination equals FogNet within ±0.02 on both splits. The observation's weight falls from "
+    f"{combk(3).coef_obs_t:.1f} at 3 h to {combk(12).coef_obs_t:.1f} at 12 h (and to "
+    f"{combk(12, 'Combination (fitted on validation)').coef_obs_t:.1f} when fitted on validation): fog seen now carries "
+    "information for a few hours, and by 6 h FogNet already contains what it holds.",
+    "<b>Fit on validation:</b> the same conclusions, so the in-sample training probabilities do not drive the result.",
+])
+story.append(P("Decision", H3))
+story += bullets([
+    "The combination is not added to the IGARSS paper, whose Discussion already names the observation at the issue time as "
+    "an extension. Leave-one-year-out evaluation (after the submission) would settle whether the 3 h gain is real.",
+    "Note for the Met Éireann supervisor: reports/FogNet_plus_observation_note_2026-12-01.pdf.",
+])
+story.append(CondPageBreak(4 * cm))
+paper_notes([
+    "A post-hoc logistic combination of FogNet's probability with the observed fog state at the issue time improves 3 h "
+    "skill on the validation years (+0.08) but not on the test year; at 6-12 h the observation adds nothing to FogNet. "
+    "Worth one sentence in a journal paper with leave-one-year-out evaluation.",
+])
+
 # ======================= PART III =======================
 part("Part III - Synthesis", "What has been learned and what comes next")
 chapter("Synthesis and research agenda")
-story.append(figure(os.path.join(FIG, "synthesis2.png"), "Figure 17.1. Headline 24 h test HSS of each run (exact-time labels, single models; Run 10 used ±3 h labels and is not "
+story.append(figure(os.path.join(FIG, "synthesis2.png"), "Figure 19.1. Headline 24 h test HSS of each run (exact-time labels, single models; Run 10 used ±3 h labels and is not "
                     "shown). Only Runs 5-10 "
                     "describe Ireland, with different station sets.", max_h=6.5 * cm))
-story.append(P("17.1 Findings", H2))
+story.append(P("19.1 Findings", H2))
 story += bullets([
     "<b>FogNet has genuine skill from reanalysis.</b> With Cork and Knock (Run 7, exact-time labels, test 2022) HSS is 0.40 for "
     "diagnosis and 0.33, 0.21 and 0.15 at 6, 12 and 24 h, falling smoothly with lead time.",
@@ -2147,8 +2555,14 @@ story += bullets([
     "<b>What the models use:</b> permutation importance shows that diagnosis relies on the present near-surface temperature "
     "and moisture, forecasts on the evolution over the 12 h input window, and that wind is the one predictor group every "
     "model uses up to 12 h (Run 7 re-evaluation).",
+    "<b>At 3 h persistence is the reference to beat:</b> with exact-time labels at 03/09/15/21 UTC the FogNet ensemble "
+    "ties persistence (test HSS 0.31 vs 0.32) and beats logistic regression and the dew-point rule; Knock contributes "
+    "almost no night-time samples, so 3 h is not on the same curve as 0/6/12 h; training 50 epochs changes nothing reliable "
+    "(Run 11).",
+    "<b>The fog observation at the issue time</b> adds to FogNet at 3 h on validation but not on the test year, and adds "
+    "nothing at 6-12 h (post-hoc combination, Chapter 18).",
 ])
-story.append(P("17.2 Lessons for methodology", H2))
+story.append(P("19.2 Lessons for methodology", H2))
 story += bullets([
     "Verify data geometry before modelling (Chapter 10).",
     "Report several seeds, simple references on identical samples, and bootstrap intervals.",
@@ -2162,7 +2576,7 @@ story += bullets([
     "with the goal.",
     "Make every run reproducible (seeds, saved settings, git commits, per-run folders).",
 ])
-story.append(P("17.3 Open questions", H2))
+story.append(P("19.3 Open questions", H2))
 story += bullets([
     "Can FogNet beat the diurnal-cycle baseline at 24 h, e.g. with inputs closer to the target time or features of the time of day?",
     "Does more training data (1990-2010, with a fog label without present-weather codes) improve skill?",
@@ -2172,10 +2586,12 @@ story += bullets([
     "Would a longer input history (beyond t - 12 h) help, given how much the models use the oldest input time?",
     "How do these results change with NWP forecast inputs (UWC-W re-forecasts, DINI/HARMONIE archive)?",
 ])
-story.append(P("17.4 Next steps", H2))
+story.append(P("19.4 Next steps", H2))
 story += bullets([
     "Training-procedure experiments are closed (Runs 8-10); the IGARSS model is the paper-faithful FogNet with a 3-seed "
     "ensemble (Run 7).",
+    "3 h lead time (Run 11): approved by the Met Éireann supervisor and added to the IGARSS draft (1 December); the "
+    "combination with the observation at t is inconclusive (Chapter 18) and waits for leave-one-year-out evaluation.",
     "More training years: check a fog label from visibility, wind and dew-point depression against the present-weather rule "
     "on 2011-2022, then add 1990-2010 (Cork; Knock where reports exist).",
     "Explainability: permutation importance done (Run 7 re-evaluation); composite saliency maps for the 6-12 h forecasts "
@@ -2252,6 +2668,11 @@ story.append(table([
     ["8", "Run_20261026_142000_hss, Run_20261028_002302_hss_cw", "as Run 7, plus comparison_vs_Run_20261013_104853.csv; training_history.csv with val_HSS per epoch"],
     ["9", "Run_20261030_185302_last", "lead_<L>h_w0/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
     ["10", "Run_20261105_124700_last", "lead_<L>h_w3/ (12 models, 50 epochs each), comparison_vs_Run_20261013_104853.csv"],
+    ["11", "Run_20261117_163345_lead3", "lead_3h_w0/ (seed_1..5, bootstrap_ci.csv, 5-seed ensemble), ensemble_seeds_1-3/lead_3h_w0/ (copies of seeds 1-3 with their bootstrap_ci.csv and 3-seed ensemble), lead_summary.csv"],
+    ["11b", "Run_20261117_233448_last_lead3", "as Run 11 (50 epochs each), comparison_vs_Run_20261117_163345_lead3.csv; "
+     "ensemble_seeds_1-3/comparison_vs_ensemble_seeds_1-3.csv"],
+    ["-", "Combination_obs_20261201", "combination.csv (HSS, intervals, hits and false alarms per lead and split), "
+     "combination_coefficients.csv (combine_with_observation.py)"],
 ], [1.0 * cm, 4.6 * cm, W - 5.6 * cm]))
 story.append(P("Each seed folder holds best_model.pth, norm_stats.npz, run_summary.json, training_history.csv, the three "
                "skill reports, station_scores.csv (Runs 5-7; both threshold rules from Run 7), predicted probabilities (with sample identity in predictions.csv from Run 7) and figures. Each run folder holds "
@@ -2263,6 +2684,7 @@ story += [P(t, EQ) for t in ["bash run_base_case.sh      # data preparation, lea
                              "python bootstrap_ci.py --lead_dir <run>/lead_24h_w0",
                              "python permutation_importance.py --run_dir <run> --leads 0,6,12,24 --by_time",
                              "python compare_runs.py --benchmark <run A> --variant <run B>",
+                             "python combine_with_observation.py --lead_dirs <ens. folders> --ref_dirs <ref. folders> --out <csv>",
                              "python lead_summary.py --sweep_dir <run>"]]
 
 appendix("E", "Glossary and definitions")

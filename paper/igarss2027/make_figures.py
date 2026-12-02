@@ -16,6 +16,9 @@ plt.rcParams.update({"font.size": 8, "font.family": "serif", "axes.spines.top": 
                      "pdf.fonttype": 42})
 
 ls = pd.read_csv(os.path.join(RUN, "lead_summary.csv"))
+# 3 h lead (Run 11, exact-time labels): seeds 1-3 for an ensemble of the same size as Run 7's
+R11 = os.path.join(HERE, "..", "..", "base_case_output", "Run_20261117_163345_lead3")
+B3 = pd.read_csv(os.path.join(R11, "ensemble_seeds_1-3", "lead_3h_w0", "bootstrap_ci.csv"))
 
 
 def row(method, L, w, boot):
@@ -39,8 +42,18 @@ for ax, w, title in [(axes[0], 0, "(a) Fog at the label time"), (axes[1], 3, "(b
             ls="-.", lw=1.1, label="Dew-point rule (station point)")
     ax.plot(LEADS[1:], [row("Persistence", L, w, False).HSS_mean for L in LEADS[1:]], color="#3c9a5f", marker="^", ms=3.5,
             ls=":", lw=1.3, label="Persistence")
+    if w == 0:
+        # 3 h (Run 11, seeds 1-3): labels at 03/09/15/21 UTC, a different sample set -> open markers, not joined
+        for q, col, mk, ms in [("FogNet ensemble", "#123a6b", "D", 4.5), ("Logistic regression", "#e08a2c", "s", 3.5),
+                               ("Dew-point rule", "#8e44ad", "v", 4), ("Persistence", "#3c9a5f", "^", 4)]:
+            b3 = B3[(B3.quantity == q) & (B3.split == "testing") & (B3.station == "all")
+                    & B3.thresholds.isin(["global", "fixed"])].iloc[0]
+            ax.plot([3], [b3.HSS], marker=mk, ms=ms, mfc="white", mec=col, mew=1.1, ls="")
+        p3 = pd.read_csv(os.path.join(R11, "lead_3h_w0", "seed_summary_per_run.csv"))
+        p3 = p3[(p3.split == "testing") & p3.run.isin(["seed_1", "seed_2", "seed_3"])].HSS
+        ax.errorbar([3], [p3.mean()], yerr=[p3.std()], color="#2a6fb0", marker="o", ms=3, mfc="white", capsize=2, lw=1)
     ax.axhline(0, color="k", lw=0.5)
-    ax.set_xticks(LEADS); ax.set_xlabel("Lead time (h)"); ax.set_title(title, fontsize=8.5); ax.grid(alpha=0.3, lw=0.5)
+    ax.set_xticks(LEADS + [3] if w == 0 else LEADS); ax.set_xlabel("Lead time (h)"); ax.set_title(title, fontsize=8.5); ax.grid(alpha=0.3, lw=0.5)
 axes[0].set_ylabel("Heidke skill score (test 2022)")
 handles, labels = axes[0].get_legend_handles_labels()
 fig.legend(handles, labels, loc="center right", frameon=False, fontsize=7)
