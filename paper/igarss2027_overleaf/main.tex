@@ -33,8 +33,7 @@
 
 \begin{document}
 
-\title{\uppercase{Fog Diagnosis and Short-Range Forecasting at Irish Airports from ERA5
-Reanalysis with a Multiscale 3D Convolutional Network}
+\title{Short-Range Fog Forecasting at Irish Airports from ERA5 Reanalysis
 \thanks{\todo{Funding agency and grant number. If none, delete this.}}
 }
 
@@ -54,10 +53,10 @@ Fog disrupts aviation, yet the processes that form it act below the resolution o
 weather prediction models. We evaluate FogNet, a multiscale three-dimensional convolutional
 network designed to post-process forecast fields, when it is driven instead by ERA5 reanalysis
 available at the issue time. Physically grouped predictors on a 384\,km patch around Cork and
-Knock airports, Ireland, are used to predict fog reported in METAR observations 0, 6, 12 and
+Knock airports, Ireland, are used to predict fog reported in METAR observations 0, 3, 6, 12 and
 24\,h ahead. On an independent test year, with decision thresholds fixed on training data, an
 ensemble of three FogNet models reaches Heidke skill scores of 0.40, 0.37, 0.22 and 0.17 at
-these lead times. A dew-point-depression rule at the station is as skilful for diagnosis but
+0, 6, 12 and 24\,h; at 3\,h it matches persistence. A dew-point-depression rule at the station is as skilful for diagnosis but
 loses its skill within 6--12\,h, where FogNet also outperforms a logistic regression on the
 station's predictors and, at 12\,h, persistence. At 24\,h no method is significantly better than
 persistence, which follows the diurnal cycle of fog. Permutation importance shows that the
@@ -123,7 +122,10 @@ mist code is present (not fog in the vicinity) and the wind is below 15\,kt, fol
 lies within $\pm$30\,min of it; times without reports are dropped, which removes most night-time
 samples at Knock. As an alternative target, a label time is also marked fog if fog was reported at
 any time within $\pm$3\,h of it, which roughly doubles the fog cases. The inputs at $t$ are paired
-with the label at $t+\ell$ for lead times $\ell$ of 0 (diagnosis), 6, 12 and 24\,h.
+with the label at $t+\ell$ for lead times $\ell$ of 0 (diagnosis), 3, 6, 12 and 24\,h. Because the inputs
+are 6-hourly, the 3\,h labels fall at 03, 09, 15 and 21\,UTC and those of the other lead times at 00,
+06, 12 and 18\,UTC; with few night-time reports at Knock, the 3\,h test year has 58 fog cases
+instead of 96, so its scores describe a different set of samples.
 
 The two stations are pooled and split by calendar year: 2011--2017, 2019 and 2021 for training,
 2018 and 2020 for validation and 2022 for testing. At 24\,h there are 19\,963 training samples
@@ -146,7 +148,7 @@ $10^{-3}$ on convolution weights, dropout 0.4 and batches of 32. The learning ra
 ten-fold after four epochs without improvement in validation loss, training stops after five such
 epochs (at most 50), and the epoch with the lowest validation loss is kept. A preliminary search
 over L2 and dropout within the published ranges showed no sensitivity. For each lead time and
-label definition, three models are trained with different random seeds.
+label definition (3\,h: exact-time labels only), three models are trained with different random seeds.
 
 Skill is measured with the Heidke skill score (HSS) \cite{jolliffe2012}. As in the original study,
 the probability threshold that maximises HSS on the training samples is applied unchanged to
@@ -176,21 +178,23 @@ stopping.
 \begin{table}[t]
 \centering
 \caption{Heidke skill score on the test year 2022 (Cork and Knock pooled, fog at the label time,
-thresholds from training data). FogNet single model: mean $\pm$ standard deviation of three seeds.
-Bold: the ensemble's margin over the best reference has a 95\% bootstrap interval excluding zero.}
+thresholds from training data). FogNet single model: mean and standard deviation (s.d.) of three
+seeds. Bold: the ensemble's margin over the best reference has a 95\% bootstrap interval excluding
+zero. The 3\,h labels are at 03, 09, 15 and 21\,UTC, the others at 00, 06, 12 and 18\,UTC.}
 \label{tab:results}
 \small
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{lcccc}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccc}
 \toprule
-Method & 0\,h & 6\,h & 12\,h & 24\,h \\
+Method & 0\,h & 3\,h & 6\,h & 12\,h & 24\,h \\
 \midrule
-Climatology            & 0.000 & 0.000 & 0.000 & 0.000 \\
-Persistence            & --    & 0.217 & 0.046 & 0.153 \\
-Dew-point rule         & 0.370 & 0.126 & 0.064 & 0.068 \\
-Logistic regression    & 0.374 & 0.249 & 0.142 & 0.135 \\
-FogNet, single model   & 0.404$\pm$0.019 & 0.326$\pm$0.012 & 0.205$\pm$0.051 & 0.148$\pm$0.021 \\
-FogNet, ensemble       & 0.396 & \textbf{0.369} & \textbf{0.222} & 0.171 \\
+Climatology            & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 \\
+Persistence            & --    & 0.318 & 0.217 & 0.046 & 0.153 \\
+Dew-point rule         & 0.370 & 0.126 & 0.126 & 0.064 & 0.068 \\
+Logistic regression    & 0.374 & 0.182 & 0.249 & 0.142 & 0.135 \\
+FogNet, single model   & 0.404 & 0.280 & 0.326 & 0.205 & 0.148 \\
+\quad s.d.\ over seeds & 0.019 & 0.003 & 0.012 & 0.051 & 0.021 \\
+FogNet, ensemble       & 0.396 & 0.306 & \textbf{0.369} & \textbf{0.222} & 0.171 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -200,13 +204,14 @@ FogNet, ensemble       & 0.396 & \textbf{0.369} & \textbf{0.222} & 0.171 \\
 \includegraphics[width=\textwidth]{hss_vs_lead}
 \caption{Heidke skill score against lead time on the test year for (a) fog at the label time and
 (b) fog within $\pm$3\,h of it. The shaded band is the 95\% day-block bootstrap interval of the
-FogNet ensemble.}
+FogNet ensemble. Open markers in (a): 3\,h, whose labels fall at other hours (Section~\ref{sec:data}).}
 \label{fig:hss}
 \end{figure*}
 
 Table~\ref{tab:results} and Fig.~\ref{fig:hss} summarise the skill on the test year. FogNet's skill
-decreases smoothly with lead time, from an HSS of 0.40 for diagnosis to 0.17 at 24\,h for the
-ensemble. Averaging the three models raises the HSS in 15 of 16 combinations of lead time, label
+decreases smoothly over the lead times verified at 00, 06, 12 and 18\,UTC, from an HSS of 0.40 for
+diagnosis to 0.17 at 24\,h for the ensemble. Averaging the three models raises the HSS in 15 of 16
+combinations of lead time (0--24\,h), label
 definition and evaluation period (validation or test), by up to 0.05, because the single models
 make partly independent errors.
 
@@ -214,6 +219,11 @@ For diagnosis, the station's own state carries most of the information. The dew-
 0.370 and the logistic regression 0.374, and the ensemble's margins of 0.026 and 0.022 are not
 significant on the test year (95\% intervals $-0.07$ to $+0.13$ and $-0.06$ to $+0.10$). Near
 saturation at the airport is close to the definition of fog itself.
+
+At 3\,h persistence is the strongest reference (0.318), because fog observed at the issue time is
+often still present three hours later. The FogNet ensemble matches it (0.306; difference 0.009
+[$-0.10$, 0.13]) and beats the logistic regression (0.125 [0.02, 0.24]) and the dew-point rule (0.181
+[0.10, 0.27]).
 
 At 6 and 12\,h the picture changes. The dew-point rule falls to 0.126 and 0.064, persistence to
 0.217 and 0.046, and the logistic regression to 0.249 and 0.142, whereas the FogNet ensemble keeps
@@ -279,8 +289,8 @@ extension.
 \label{sec:conclusion}
 
 Driven by ERA5 reanalysis at the issue time, FogNet diagnoses and forecasts fog at Cork and Knock
-airports with HSS between 0.40 and 0.17 from 0 to 24\,h. Its advantage over statistical and
-physical references at the station lies at 6--12\,h, where spatial context, the 12\,h input
+airports with HSS between 0.40 and 0.17 from 0 to 24\,h. At 3\,h it matches persistence. Its
+advantage over statistical and physical references at the station lies at 6--12\,h, where spatial context, the 12\,h input
 history and wind supply predictability that the local state lacks; at 24\,h the diurnal cycle
 limits all methods. These results provide a benchmark for models that use NWP forecasts, which we
 will evaluate next with the Met \'Eireann re-forecast and operational archives, together with more

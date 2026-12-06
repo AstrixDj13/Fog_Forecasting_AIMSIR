@@ -1,0 +1,324 @@
+% =====================================================================================
+% IGARSS 2027 (Reykjavik, 11-16 July 2027) -- full paper, DRAFT
+% Submission deadline: 11 January 2027 (portal opened 10 November 2026)
+%
+% Format: official IGARSS 2027 LaTeX template (paper/IGARSS2027LaTeXTemplate.zip):
+%   IEEEtran conference class, A4, natbib + IEEEtranN bibliography style.
+%   At most 4 pages including figures and tables; references do NOT count.
+%   IEEEtran.cls and IEEEtranN.bst come with TeX Live / MiKTeX / Overleaf.
+%
+% Numbers come from the benchmark run (Run_20261013_104853; dew-point rule and permutation
+% importance from Run_20261013_104853_re_evaluated), test year 2022.
+% Figures 1 and 2: python paper/igarss2027/make_figures.py (from the repository root).
+% \todo{...} marks items still open.
+% Suggested technical theme: M.2 Numerical Weather Prediction and Data Assimilation.
+% =====================================================================================
+\documentclass[conference,a4paper]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[hidelinks]{hyperref}
+\usepackage[cmex10]{amsmath}
+\usepackage{amssymb,amsfonts}
+\interdisplaylinepenalty=2500
+\usepackage{dblfloatfix}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage[numbers,compress]{natbib}
+\usepackage{xcolor}
+\usepackage{lipsum}
+\usepackage{url}
+
+% Drafting helper (remove before submission)
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\begin{document}
+
+\title{Short-Range Fog Forecasting at Irish Airports from ERA5 Reanalysis
+\thanks{\todo{Add AIMSIR funding details here.}}
+}
+
+% Author order must match the submission system.
+\author{\IEEEauthorblockN{Debjit Majumder$^{1}$, Kyle Lee$^{2}$, Soumyabrata Dev$^{3}$,
+                          Michela Bertoloto$^{1}$}
+\IEEEauthorblockA{$^{1}$University College Dublin, Ireland\\
+$^{2}$Met \'Eireann, Dublin, Ireland\\
+                  $^{3}$Trinity College Dublin, Ireland\\
+                  }
+}
+
+\maketitle
+
+% ----------------------------------------------------------------------------------------
+\begin{abstract}
+Fog disrupts aviation, yet the processes that form it act below the resolution of numerical
+weather prediction models. We evaluate FogNet, a multiscale three-dimensional convolutional
+network designed to post-process forecast fields, when it is driven instead by ERA5 reanalysis
+available at the issue time. Physically grouped predictors on a 384\,km patch around Cork and
+Knock airports, Ireland, are used to predict fog reported in METAR observations 0, 3, 6, 12 and
+24\,h ahead. On an independent test year, with decision thresholds fixed on training data, an
+ensemble of three FogNet models reaches Heidke skill scores of 0.40, 0.37, 0.22 and 0.17 at
+0, 6, 12 and 24\,h; at 3\,h it matches persistence. A dew-point-depression rule at the station is as skilful for diagnosis but
+loses its skill within 6--12\,h, where FogNet also outperforms a logistic regression on the
+station's predictors and, at 12\,h, persistence. At 24\,h no method is significantly better than
+persistence, which follows the diurnal cycle of fog. Permutation importance shows that the
+diagnosis relies on near-surface saturation, whereas the forecasts draw on the 12\,h input history
+and on wind. These conclusions do not change under alternative training procedures.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Fog, visibility, deep learning, ERA5 reanalysis, aviation meteorology
+\end{IEEEkeywords}
+
+% ----------------------------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+
+Fog reduces horizontal visibility below 1\,km and is one of the main causes of delays and
+diversions at airports. In Ireland it is frequent at inland and elevated sites, and Cork and Knock
+airports are among the most affected \todo{cite Met \'Eireann fog climatology}. Fog forms through
+radiative cooling, advection of moist air over cooler surfaces, turbulent mixing and droplet
+microphysics, processes that act on scales smaller than the grid of operational numerical weather
+prediction (NWP) models \cite{gultepe2007}. Visibility forecasts taken directly from NWP output
+are therefore unreliable, and statistical post-processing is widely used.
+
+FogNet \cite{kamangir2021fognet} is a deep-learning approach to this problem. It treats groups of
+physically related predictors as three-dimensional volumes and combines dense blocks, attention
+and multiscale dilated convolutions. Driven by North American Mesoscale model analyses and
+forecasts valid up to the target time, together with satellite sea-surface temperature, it
+outperformed the operational HREF ensemble at a coastal airport in Texas. Like most
+post-processing methods, it relies on forecasts of the target time.
+
+Here we ask how much fog predictability is contained in the atmospheric state known at the issue
+time. We drive a faithful re-implementation of FogNet with ERA5 reanalysis \cite{hersbach2020era5}
+at the issue time and the 12\,h before it, and predict fog at two Irish airports up to 24\,h
+ahead. Reanalysis offers a long and homogeneous training record, and the result sets a benchmark
+that models using NWP forecasts must exceed. Because complex networks are easily credited with
+skill that simpler methods also achieve, we compare FogNet with statistical and physical
+references on identical samples, with thresholds chosen on training data only, ensembles of
+independently trained models and paired bootstrap intervals. This shows at which lead times the
+spatial context used by FogNet adds skill and where predictability ends.
+
+\subsection{Related work}
+\lipsum[66]
+
+
+\subsection{Contributions of the paper}
+The primary contributions of this paper are as follows:
+\begin{itemize}
+    \item contribution 1
+    \item contribution 2
+    \item add github repo link in your github profile\footnote{In the spirit of reproducible research, the code to reproduce the results of this paper can be accessed via \url{github.com/XXX}.}.
+\end{itemize}
+% ----------------------------------------------------------------------------------------
+\section{Data}
+\label{sec:data}
+
+Inputs come from ERA5 on its reduced Gaussian N320 grid (about 31\,km) at 6-hourly intervals for
+2011--2022. For each station we form a 32\,$\times$\,32 patch of 3.4$^\circ$\,$\times$\,5.6$^\circ$
+(about 384\,km, the domain size of FogNet) centred on the airport, filled from the nearest ERA5
+cells. We read 26 variables: 10\,m wind, 2\,m temperature and dew point, surface pressure, skin
+temperature, and temperature, wind, specific humidity and vertical velocity at 1000, 925, 850 and
+700\,hPa. From these we derive relative humidity at 2\,m and on the levels, 2\,m specific humidity,
+the temperature at the lifted condensation level \cite{bolton1980}, the 2\,m dew-point depression,
+and the differences between dew point or temperature and sea-surface temperature, using ERA5 skin
+temperature as sea-surface temperature as FogNet does over land. The 35 predictors form FogNet's
+five groups: wind, humidity on levels, thermodynamic profile, moisture and microphysics, and sea
+surface. Each group stacks its predictors at $t-12$\,h, $t-6$\,h and the issue time $t$, giving 105
+channels. Predictors without an ERA5 counterpart (friction velocity, turbulent kinetic energy and
+model visibility) are omitted, and all inputs are standardised with training statistics.
+
+Fog labels come from METAR reports at Cork (EICK) and Knock (EIKN) archived by the Iowa
+Environmental Mesonet \cite{iem_asos}. A report is fog if visibility is below 1000\,m, a fog or
+mist code is present (not fog in the vicinity) and the wind is below 15\,kt, following Met
+\'Eireann advice that fog does not persist in stronger winds. A label time is fog if a fog report
+lies within $\pm$30\,min of it; times without reports are dropped, which removes most night-time
+samples at Knock. As an alternative target, a label time is also marked fog if fog was reported at
+any time within $\pm$3\,h of it, which roughly doubles the fog cases. The inputs at $t$ are paired
+with the label at $t+\ell$ for lead times $\ell$ of 0 (diagnosis), 3, 6, 12 and 24\,h. Because the inputs
+are 6-hourly, the 3\,h labels fall at 03, 09, 15 and 21\,UTC and those of the other lead times at 00,
+06, 12 and 18\,UTC; with few night-time reports at Knock, the 3\,h test year has 58 fog cases
+instead of 96, so its scores describe a different set of samples.
+
+The two stations are pooled and split by calendar year: 2011--2017, 2019 and 2021 for training,
+2018 and 2020 for validation and 2022 for testing. At 24\,h there are 19\,963 training samples
+with 1\,251 fog cases (6.3\%), 4\,452 validation samples with 244 and 2\,295 test samples with 96;
+with the $\pm$3\,h labels the fog cases rise to 2\,439, 472 and 176.
+
+% ----------------------------------------------------------------------------------------
+\section{Method}
+\label{sec:method}
+
+FogNet processes each predictor group with two parallel dense blocks \cite{huang2017densenet}: a
+variable-wise branch with $1\times1\times9$ kernels along the predictor axis and a spatial-wise
+branch with $3\times3\times1$ kernels, each followed by channel or spatial attention
+\cite{woo2018cbam}. The outputs of all groups are concatenated, passed through dilated 3D
+convolutions with dilation rates 1, 2 and 3, pooled globally and classified into fog and non-fog
+after dropout. As in the original design, the sea-surface group is upsampled bicubically to
+384\,$\times$\,384 inside the network. We re-implemented the architecture in PyTorch and used the
+published 24\,h hyperparameters: Adam with learning rate $9\times10^{-4}$, an L2 penalty of
+$10^{-3}$ on convolution weights, dropout 0.4 and batches of 32. The learning rate is reduced
+ten-fold after four epochs without improvement in validation loss, training stops after five such
+epochs (at most 50), and the epoch with the lowest validation loss is kept. A preliminary search
+over L2 and dropout within the published ranges showed no sensitivity. For each lead time and
+label definition (3\,h: exact-time labels only), three models are trained with different random seeds.
+
+Skill is measured with the Heidke skill score (HSS) \cite{jolliffe2012}. As in the original study,
+the probability threshold that maximises HSS on the training samples is applied unchanged to
+validation and test. We report the mean and spread of the three single models and their ensemble,
+whose probabilities are averaged before its own training threshold is chosen. All references are
+scored on the same samples. Climatology has an HSS of zero by construction. Persistence forecasts
+the fog state observed at the issue time and is undefined at 0\,h. A logistic regression uses all
+105 predictors at the grid point at the station. A dew-point rule forecasts fog when the 2\,m
+dew-point depression at the station grid point is at most a threshold and the 10\,m wind is below
+15\,kt; the threshold, chosen on training data, lies between 0.56 and 0.75\,K for the exact-time
+labels, i.e.\ near saturation. Uncertainty is estimated with a day-block bootstrap
+\cite{wilks2011}: calendar days of the test year are resampled 2000 times, every forecast is scored
+on the same resampled days, and 95\% intervals are given for scores and for paired differences.
+To see which inputs the trained models use, we shuffle one predictor group, or all predictors at
+one input time, across the samples of each station and record the drop in HSS with the training
+threshold, averaged over five shuffles; nothing is retrained.
+
+To test whether the conclusions depend on the training procedure, we repeated the experiments
+keeping the epoch with the highest validation HSS instead of the lowest validation loss, with and
+without an inverse-frequency class-weighted loss, and training for all 50 epochs without early
+stopping.
+
+% ----------------------------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+
+\begin{table}[t]
+\centering
+\caption{Heidke skill score on the test year 2022 (Cork and Knock pooled, fog at the label time,
+thresholds from training data). FogNet single model: mean and standard deviation (s.d.) of three
+seeds. Bold: the ensemble's margin over the best reference has a 95\% bootstrap interval excluding
+zero. The 3\,h labels are at 03, 09, 15 and 21\,UTC, the others at 00, 06, 12 and 18\,UTC.}
+\label{tab:results}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccc}
+\toprule
+Method & 0\,h & 3\,h & 6\,h & 12\,h & 24\,h \\
+\midrule
+Climatology            & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 \\
+Persistence            & --    & 0.318 & 0.217 & 0.046 & 0.153 \\
+Dew-point rule         & 0.370 & 0.126 & 0.126 & 0.064 & 0.068 \\
+Logistic regression    & 0.374 & 0.182 & 0.249 & 0.142 & 0.135 \\
+FogNet, single model   & 0.404 & 0.280 & 0.326 & 0.205 & 0.148 \\
+\quad s.d.\ over seeds & 0.019 & 0.003 & 0.012 & 0.051 & 0.021 \\
+FogNet, ensemble       & 0.396 & 0.306 & \textbf{0.369} & \textbf{0.222} & 0.171 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{hss_vs_lead}
+\caption{Heidke skill score against lead time on the test year for (a) fog at the label time and
+(b) fog within $\pm$3\,h of it. The shaded band is the 95\% day-block bootstrap interval of the
+FogNet ensemble. Open markers in (a): 3\,h, whose labels fall at other hours (Section~\ref{sec:data}).}
+\label{fig:hss}
+\end{figure*}
+
+Table~\ref{tab:results} and Fig.~\ref{fig:hss} summarise the skill on the test year. FogNet's skill
+decreases smoothly over the lead times verified at 00, 06, 12 and 18\,UTC, from an HSS of 0.40 for
+diagnosis to 0.17 at 24\,h for the ensemble. Averaging the three models raises the HSS in 15 of 16
+combinations of lead time (0--24\,h), label
+definition and evaluation period (validation or test), by up to 0.05, because the single models
+make partly independent errors.
+
+For diagnosis, the station's own state carries most of the information. The dew-point rule reaches
+0.370 and the logistic regression 0.374, and the ensemble's margins of 0.026 and 0.022 are not
+significant on the test year (95\% intervals $-0.07$ to $+0.13$ and $-0.06$ to $+0.10$). Near
+saturation at the airport is close to the definition of fog itself.
+
+At 3\,h persistence is the strongest reference (0.318), because fog observed at the issue time is
+often still present three hours later. The FogNet ensemble matches it (0.306; difference 0.009
+[$-0.10$, 0.13]) and beats the logistic regression (0.125 [0.02, 0.24]) and the dew-point rule (0.181
+[0.10, 0.27]).
+
+At 6 and 12\,h the picture changes. The dew-point rule falls to 0.126 and 0.064, persistence to
+0.217 and 0.046, and the logistic regression to 0.249 and 0.142, whereas the FogNet ensemble keeps
+0.369 and 0.222. Its margin over the dew-point rule, 0.243 [0.13, 0.35] at 6\,h and 0.157
+[0.03, 0.27] at 12\,h, is the largest in the study, and its margin over the logistic regression,
+0.120 [0.02, 0.22] and 0.080 [0.01, 0.15], is also significant. Against persistence the ensemble is
+significantly better at 12\,h (0.119 [0.00, 0.23]) but not at 6\,h. With the $\pm$3\,h labels
+(Fig.~\ref{fig:hss}b) the ensemble reaches 0.411 and 0.277 at 6 and 12\,h and beats the logistic
+regression (by 0.095 [0.02, 0.16] and 0.146 [0.08, 0.21]) and persistence (0.129 [0.01, 0.24] and
+0.196 [0.10, 0.28]) at both lead times.
+
+At 24\,h, persistence recovers to 0.153 after almost vanishing at 12\,h. Fog follows a diurnal
+cycle, forming mostly at night and in the early morning, so the state 24\,h earlier lies in the
+same phase of the cycle while the state 12\,h earlier lies in the opposite one. The FogNet
+ensemble (0.171) beats the dew-point rule but is not significantly better than persistence or the
+logistic regression.
+
+None of the training variants changed these results. Selecting the epoch by validation HSS, with or
+without class weights, produced one or two significant differences to the benchmark among 16
+comparisons on the test year, with both signs, as expected by chance. Training without early
+stopping improved single models slightly but consistently (all 16 differences non-negative, at
+most 0.05) and left the ensemble unchanged. It also revealed that, with the patience values above,
+training always stopped before the reduced learning rate took effect.
+
+% ----------------------------------------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{importance}
+\caption{Drop in the test HSS of the FogNet ensemble when (a) one predictor group or (b) all
+predictors at one input time are shuffled (fog at the label time; bars: standard deviation over
+five shuffles). The dotted line is the unshuffled HSS.}
+\label{fig:importance}
+\end{figure}
+
+The results separate two sources of skill. Fog at the issue time is diagnosed almost as well from
+the saturation state at the station as by FogNet, but that local information decays within
+6--12\,h, whereas FogNet keeps most of its skill. Permutation importance (Fig.~\ref{fig:importance})
+shows what the models use. At 0\,h, shuffling the thermodynamic profile or the moisture group
+removes much of the skill. Individual models rely on one or the other, since both describe
+saturation near the surface, the same information the dew-point rule uses. The inputs before the
+issue time hardly matter for diagnosis but become important from 6\,h on, so the forecasts draw on
+how the state has evolved, not only on its present value. Wind is the only group whose shuffling
+lowers the skill of every model up to 12\,h, in the validation and test years, consistent with its
+role in the advection of moist air and in the turbulent mixing that prevents or disperses fog.
+Because the groups share information, the drop for one group is a lower bound on its value, and
+some groups, such as the sea surface at 6\,h, matter for some models but not for others. At 24\,h,
+predictability from the state at the issue time is limited by the diurnal cycle, and forecast
+fields of the target time, as used in the original FogNet, are likely to matter most at this range.
+
+Our HSS values are lower than the 0.50 reported for FogNet at 24\,h \cite{kamangir2021fognet}, but
+the settings differ: the original study used forecasts valid at the target time, a visibility
+threshold of 1600\,m and a single coastal site. The present study is limited to two stations and one
+test year, which gives intervals of about $\pm$0.07 in HSS, to 6-hourly sampling of short-lived fog
+events, to the 31\,km resolution of ERA5 and to the noise of METAR-based labels. Unlike persistence,
+FogNet receives no observations, and adding the observed state at the issue time is a natural
+extension.
+
+% ----------------------------------------------------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+
+Driven by ERA5 reanalysis at the issue time, FogNet diagnoses and forecasts fog at Cork and Knock
+airports with HSS between 0.40 and 0.17 from 0 to 24\,h. At 3\,h it matches persistence. Its
+advantage over statistical and physical references at the station lies at 6--12\,h, where spatial context, the 12\,h input
+history and wind supply predictability that the local state lacks; at 24\,h the diurnal cycle
+limits all methods. These results provide a benchmark for models that use NWP forecasts, which we
+will evaluate next with the Met \'Eireann re-forecast and operational archives, together with more
+stations as their data allow.
+
+% ----------------------------------------------------------------------------------------
+\section*{Acknowledgment}
+ERA5 data are provided by the Copernicus Climate Change Service; METAR data by the Iowa
+Environmental Mesonet, Iowa State University.
+%\todo{Decide with the supervisors and keep a disclosure of AI assistance, as IEEE requires for AI-generated text, e.g.: ``An AI assistant (Claude, Anthropic) was used for code development and for drafting parts of the text; the authors reviewed, revised and take responsibility for all content.''}
+
+% References do not count towards the 4 pages.
+\small
+\bibliographystyle{IEEEtranN}
+\bibliography{refs}
+
+\end{document}

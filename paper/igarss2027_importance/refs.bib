@@ -1,0 +1,141 @@
+% References for the IGARSS 2027 importance paper. Check every entry before submission.
+
+@article{kamangir2021fognet,
+  author  = {Kamangir, Hamid and Collins, Waylon and Tissot, Philippe and King, Scott A. and Dinh, Hue Thi Hong and Durham, Niall and Rizzo, James},
+  title   = {{FogNet}: A multiscale {3D} {CNN} with double-branch dense block and attention mechanism for fog prediction},
+  journal = {Machine Learning with Applications},
+  volume  = {5},
+  pages   = {100038},
+  year    = {2021}
+}
+
+@article{hersbach2020era5,
+  author  = {Hersbach, Hans and Bell, Bill and Berrisford, Paul and others},
+  title   = {The {ERA5} global reanalysis},
+  journal = {Quarterly Journal of the Royal Meteorological Society},
+  volume  = {146},
+  number  = {730},
+  pages   = {1999--2049},
+  year    = {2020}
+}
+
+@article{gultepe2007,
+  author  = {Gultepe, I. and Tardif, R. and Michaelides, S. C. and others},
+  title   = {Fog research: A review of past achievements and future perspectives},
+  journal = {Pure and Applied Geophysics},
+  volume  = {164},
+  pages   = {1121--1159},
+  year    = {2007}
+}
+
+@book{jolliffe2012,
+  author    = {Jolliffe, Ian T. and Stephenson, David B.},
+  title     = {Forecast Verification: A Practitioner's Guide in Atmospheric Science},
+  edition   = {2nd},
+  publisher = {Wiley},
+  year      = {2012}
+}
+
+@misc{iem_asos,
+  author       = {{Iowa Environmental Mesonet}},
+  title        = {{ASOS-AWOS-METAR} data download},
+  howpublished = {\url{https://mesonet.agron.iastate.edu/request/download.phtml}},
+  note         = {Iowa State University; accessed October 2026}
+}
+
+% ---- Added 6 December 2026 (Related work), from the systematic-review library (Literature_Review);
+% details checked against the PDFs where available (Kamangir 2022, Kamangir 2024, Sim 2024,
+% Deshpande 2026, Westerhuis 2020); others from the review tracker with DOI. Check before submission.
+
+@article{kamangir2022importance,
+  author  = {Kamangir, Hamid and Krell, Evan and Collins, Waylon and King, Scott A. and Tissot, Philippe},
+  title   = {Importance of {3D} convolution and physics on a deep learning coastal fog model},
+  journal = {Environmental Modelling \& Software},
+  volume  = {154},
+  pages   = {105424},
+  year    = {2022},
+  doi     = {10.1016/j.envsoft.2022.105424}
+}
+
+@misc{kamangir2024fognetv2,
+  author       = {Kamangir, Hamid and Krell, Evan and Collins, Waylon and King, Scott A. and Tissot, Philippe},
+  title        = {{FogNet-v2.0}: Explainable physics-informed vision transformer for coastal fog forecasting},
+  howpublished = {ESS Open Archive preprint},
+  year         = {2024},
+  doi          = {10.22541/essoar.172191653.32706065/v1}
+}
+
+% ---- XAI references added 6 December 2026 (checked online: Krell 2023, Mamalakis 2022,
+% Hooker 2021; McGovern 2019, Breiman 2001, Fisher 2019, Strobl 2008 from memory, check DOIs).
+
+@article{breiman2001,
+  author  = {Breiman, Leo},
+  title   = {Random forests},
+  journal = {Machine Learning},
+  volume  = {45},
+  number  = {1},
+  pages   = {5--32},
+  year    = {2001},
+  doi     = {10.1023/A:1010933404324}
+}
+
+@article{mcgovern2019,
+  author  = {McGovern, Amy and Lagerquist, Ryan and Gagne, David John and Jergensen, G. Eli and Elmore, Kimberly L. and Homeyer, Cameron R. and Smith, Travis},
+  title   = {Making the black box more transparent: Understanding the physical implications of machine learning},
+  journal = {Bulletin of the American Meteorological Society},
+  volume  = {100},
+  number  = {11},
+  pages   = {2175--2199},
+  year    = {2019},
+  doi     = {10.1175/BAMS-D-18-0195.1}
+}
+
+@article{hooker2021,
+  author  = {Hooker, Giles and Mentch, Lucas and Zhou, Siyu},
+  title   = {Unrestricted permutation forces extrapolation: Variable importance requires at least one more model, or there is no free variable importance},
+  journal = {Statistics and Computing},
+  volume  = {31},
+  pages   = {82},
+  year    = {2021},
+  doi     = {10.1007/s11222-021-10057-z}
+}
+
+@article{strobl2008,
+  author  = {Strobl, Carolin and Boulesteix, Anne-Laure and Kneib, Thomas and Augustin, Thomas and Zeileis, Achim},
+  title   = {Conditional variable importance for random forests},
+  journal = {BMC Bioinformatics},
+  volume  = {9},
+  pages   = {307},
+  year    = {2008},
+  doi     = {10.1186/1471-2105-9-307}
+}
+
+@article{fisher2019,
+  author  = {Fisher, Aaron and Rudin, Cynthia and Dominici, Francesca},
+  title   = {All models are wrong, but many are useful: Learning a variable's importance by studying an entire class of prediction models simultaneously},
+  journal = {Journal of Machine Learning Research},
+  volume  = {20},
+  number  = {177},
+  pages   = {1--81},
+  year    = {2019}
+}
+
+@article{mamalakis2022,
+  author  = {Mamalakis, Antonios and Barnes, Elizabeth A. and Ebert-Uphoff, Imme},
+  title   = {Investigating the fidelity of explainable artificial intelligence methods for applications of convolutional neural networks in geoscience},
+  journal = {Artificial Intelligence for the Earth Systems},
+  volume  = {1},
+  number  = {4},
+  pages   = {e220012},
+  year    = {2022},
+  doi     = {10.1175/AIES-D-22-0012.1}
+}
+
+@article{krell2023aggregation,
+  author  = {Krell, Evan and Kamangir, Hamid and Collins, Waylon and King, Scott A. and Tissot, Philippe},
+  title   = {Aggregation strategies to improve {XAI} for geoscience models that use correlated, high-dimensional rasters},
+  journal = {Environmental Data Science},
+  volume  = {2},
+  year    = {2023},
+  doi     = {10.1017/eds.2023.39}
+}
