@@ -38,7 +38,7 @@ Outputs (in <run_dir>/xai_station_spatial/):
                                    same places, as they do not use the same groups?)
 
 Usage (on the GPU workbench, from the repository root):
-  python xai_station_spatial.py --run_dir base_case_output/Run_20261013_104853_re_evaluated \
+  python xai_station_spatial.py --run_dir base_case_output/Run_20261013_104853 \
       --leads 0,6,12,24 --windows 0
   # only one part:  --analyses importance   or   --analyses spatial
 """
@@ -456,6 +456,12 @@ def main():
     args = parser.parse_args()
 
     device = get_device()
+    if device.type == "cuda":
+        try:                     # a broken cuDNN set-up (e.g. after a pod restart) fails on the first convolution
+            torch.nn.Conv3d(1, 1, 3).to(device)(torch.zeros(1, 1, 3, 3, 3, device=device))
+        except RuntimeError as exc:
+            print(f"WARNING: cuDNN does not work ({exc}); using PyTorch's own convolutions (same results, slower)")
+            torch.backends.cudnn.enabled = False
     args.out_dir = os.path.join(args.run_dir, "xai_station_spatial")
     os.makedirs(args.out_dir, exist_ok=True)
     analyses = {a.strip() for a in args.analyses.split(",")}
