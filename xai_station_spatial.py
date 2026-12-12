@@ -212,8 +212,13 @@ def run_importance(args, lead, w, lead_dir, seed_dirs, summaries, masks, device,
         n_fog["all"] = int((y == 0).sum())
         n = {s: int((st == s).sum()) for s in stations}
         n["all"] = len(y)
-        rng = np.random.default_rng([args.seed, lead, w, splits.index(split)])
-        perms = {(v[0], r): within_station_perm(st, rng) for v in variables for r in range(args.repeats)}
+        # Same random stream and order as permutation_importance.py (split index in its default
+        # 'validation,testing'; groups then input times), so the seed models' 'all' drops reproduce
+        # permutation_importance/importance_summary.csv exactly; the G5 land/sea shuffles come after.
+        rng = np.random.default_rng([args.seed, lead, w, ["validation", "testing"].index(split)])
+        order = ([v for v in variables if v[0] in ("group", "time")]
+                 + [v for v in variables if v[0] not in ("group", "time")])
+        perms = {(v[0], v[1], r): within_station_perm(st, rng) for v in order for r in range(args.repeats)}
         probs = {}
         for sd, summ in zip(seed_dirs, summaries):
             seed = os.path.basename(sd)
@@ -231,9 +236,9 @@ def run_importance(args, lead, w, lead_dir, seed_dirs, summaries, masks, device,
                   f"{(time.time() - clock['start']) / clock['done'] * clock['total'] / 3600:.1f} h for the importance part")
             for kind, idx, name, cm in variables:
                 for r in range(args.repeats):
-                    ds = Perturbed(base, perms[(kind, r)], group=idx if kind.startswith("group") else None,
+                    ds = Perturbed(base, perms[(kind, idx, r)], group=idx if kind.startswith("group") else None,
                                    time_block=idx if kind == "time" else None, cell_masks=cm, stations=st)
-                    probs[(seed, kind, r)] = p = predict_nonfog(model, ds, device, args.batch_size, args.num_workers)
+                    probs[(seed, kind, idx, r)] = p = predict_nonfog(model, ds, device, args.batch_size, args.num_workers)
                     clock["done"] += 1
                     for k, hp in station_scores(y, st, p, summ["threshold"], stations).items():
                         rows.append({"lead": lead, "window": w, "split": split, "model": seed, "station": k,
@@ -250,7 +255,7 @@ def run_importance(args, lead, w, lead_dir, seed_dirs, summaries, masks, device,
             e0 = station_scores(y, st, np.mean([probs[(s, None, -1)] for s in seeds], axis=0), ens_thr, stations)
             for kind, idx, name, _ in variables:
                 for r in range(args.repeats):
-                    pe = np.mean([probs[(s, kind, r)] for s in seeds], axis=0)
+                    pe = np.mean([probs[(s, kind, idx, r)] for s in seeds], axis=0)
                     for k, hp in station_scores(y, st, pe, ens_thr, stations).items():
                         rows.append({"lead": lead, "window": w, "split": split, "model": "ensemble", "station": k,
                                      "kind": kind, "variable": name, "repeat": r, "n": n[k], "n_fog": n_fog[k],
