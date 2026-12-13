@@ -116,8 +116,8 @@ fig.tight_layout(pad=0.2, w_pad=0.4)
 for ext in ("pdf", "png"):
     fig.savefig(os.path.join(FIG, "seeds.{}".format(ext)), dpi=300)
 
-# ---------------- Fig. 4: input-time importance against lead time ----------------
-fig, (ax, ax2) = plt.subplots(1, 2, figsize=(7.1, 1.85), gridspec_kw={"width_ratios": [2.6, 1]})
+# ---------------- Fig. 4: input-time importance against lead time (one column) ----------------
+fig, ax = plt.subplots(figsize=(3.45, 1.95))
 for v, lab, col, mk in zip(TIMES, TLAB, ["#8e44ad", "#16a085", "#123a6b"], ["s", "o", "D"]):
     for split, ls, fill in [("testing", "-", col), ("validation", "--", "white")]:
         ens = [d(v, L, split=split) for L in LEADS]
@@ -132,26 +132,105 @@ hb = [d(GROUPS[0], L, col="HSS_base") for L in LEADS]
 ax.plot(LEADS, hb, color="k", ls=":", lw=0.9, label="HSS unshuffled (test)")
 ax.set_xticks(LEADS); ax.set_xlabel("Lead time (h)", fontsize=6.5); ax.set_ylabel("Drop in HSS", fontsize=6.5)
 ax.axhline(0, color="k", lw=0.5); ax.grid(alpha=0.3, lw=0.4); ax.tick_params(labelsize=6)
-ax.legend(fontsize=5.8, frameon=False, loc="upper right", ncol=2, handlelength=1.6)
-ax.set_xlim(-1, 25); ax.set_ylim(-0.03, 0.62)
-ax.set_title("(a) Input times (shading: range of the three seeds, test)", fontsize=6.8)
-
-# ---------------- Fig. 5: validation vs test agreement of all importance values ----------------
-p = pi.pivot_table(index=["model", "lead", "variable"], columns="split", values="drop_mean").reset_index()
-r_all = np.corrcoef(p.testing, p.validation)[0, 1]
-ax = ax2
-for kind, col, mk, lab in [("group", "#c0392b", "o", "groups"), ("time", "#123a6b", "s", "input times")]:
-    q = p[p.variable.str.startswith("G") == (kind == "group")]
-    ax.scatter(q.validation, q.testing, s=6, color=col, marker=mk, lw=0, alpha=0.8, label=lab)
-ax.plot([-0.05, 0.5], [-0.05, 0.5], color="k", lw=0.5, ls="--")
-ax.set_xlim(-0.05, 0.5); ax.set_ylim(-0.05, 0.5)
-ax.set_xlabel("Drop, validation", fontsize=6); ax.set_ylabel("Drop, test", fontsize=6)
-ax.text(0.0, 0.44, f"r = {r_all:.2f}\n(n = {len(p)})", fontsize=5.8)
-ax.legend(fontsize=5.2, frameon=False, loc="lower right", handletextpad=0.2)
-ax.tick_params(labelsize=5.5); ax.set_title("(b) Validation against test", fontsize=6.8)
-fig.tight_layout(pad=0.2, w_pad=1.0)
+ax.legend(fontsize=5.5, frameon=False, loc="upper right", ncol=2, handlelength=1.6, columnspacing=0.8)
+ax.set_xlim(-1, 25); ax.set_ylim(-0.03, 0.66)
+fig.tight_layout(pad=0.2)
 for ext in ("pdf", "png"):
     fig.savefig(os.path.join(FIG, "times.{}".format(ext)), dpi=300)
+
+# validation-test agreement of all importance values (quoted in the text, no longer plotted)
+p = pi.pivot_table(index=["model", "lead", "variable"], columns="split", values="drop_mean").reset_index()
+r_all = np.corrcoef(p.testing, p.validation)[0, 1]
+
+# ---------------- Fig. 5: where the evidence for fog lies (integrated gradients, ensemble) ----------------
+XS = os.path.join(RUN, "xai_station_spatial")
+APT = {"EICK": ("Cork", 51.8413, -8.4911), "EIKN": ("Knock", 53.9103, -8.8185)}
+SPAN_LAT, SPAN_LON = 3.4, 5.6                  # prepare_base_case_data.py --patch_span_deg
+SLEADS = [0, 6, 12]
+
+
+def km_grid(st):
+    _, la, lo = APT[st]
+    lats = np.linspace(la + SPAN_LAT / 2, la - SPAN_LAT / 2, 32)
+    lons = np.linspace(lo - SPAN_LON / 2, lo + SPAN_LON / 2, 32)
+    LO, LA = np.meshgrid(lons, lats)
+    return LO, LA, np.hypot((LA - la) * 111.2, (LO - lo) * 111.2 * np.cos(np.radians(la)))
+
+
+share = {}
+fig, axes = plt.subplots(2, 3, figsize=(3.45, 2.2))
+for i, st in enumerate(APT):
+    name, la, lo = APT[st]
+    LO, LA, R = km_grid(st)
+    for j, L in enumerate(SLEADS):
+        z = np.load(os.path.join(XS, f"spatial_{L}h_w0.npz"))
+        m = z[f"ig|{st}|fog|ensemble|total"]
+        land = z[f"mask|{st}"]
+        share[(st, L)] = (np.abs(m)[R <= 100].sum() / np.abs(m).sum(), np.abs(m)[land].sum() / np.abs(m).sum())
+        ax = axes[i, j]
+        v = np.abs(m).max()
+        im = ax.imshow(m / v, cmap="RdBu_r", vmin=-1, vmax=1, origin="upper", interpolation="nearest",
+                       extent=[lo - SPAN_LON / 2, lo + SPAN_LON / 2, la - SPAN_LAT / 2, la + SPAN_LAT / 2])
+        ax.contour(LO, LA, land.astype(float), levels=[0.5], colors="k", linewidths=0.45)
+        ax.contour(LO, LA, R, levels=[100], colors="#444444", linewidths=0.5, linestyles="--")
+        ax.plot(lo, la, marker="*", ms=5, mfc="white", mec="k", mew=0.4)
+        ax.set_aspect(1 / np.cos(np.radians(la)))
+        ax.text(0.03, 0.04, f"{share[(st, L)][0] * 100:.0f}%", transform=ax.transAxes, fontsize=5.5,
+                bbox=dict(boxstyle="square,pad=0.15", fc="white", ec="none", alpha=0.8))
+        ax.set_xticks([]); ax.set_yticks([])
+        for sp in ax.spines.values():
+            sp.set_visible(True); sp.set_linewidth(0.4)
+        if i == 0:
+            ax.set_title(f"{L} h", fontsize=6.8, pad=2)
+        if j == 0:
+            ax.set_ylabel(name, fontsize=6.5, labelpad=2)
+cax = fig.add_axes([0.875, 0.06, 0.02, 0.84])
+cb = fig.colorbar(im, cax=cax, ticks=[-1, 0, 1])
+cb.ax.tick_params(labelsize=5.5, length=2); cb.outline.set_linewidth(0.4)
+cb.set_label("IG / max |IG|   (red: towards fog)", fontsize=5.6, labelpad=1)
+fig.subplots_adjust(left=0.06, right=0.86, top=0.92, bottom=0.02, wspace=0.05, hspace=0.06)
+for ext in ("pdf", "png"):
+    fig.savefig(os.path.join(FIG, "spatial.{}".format(ext)), dpi=300)
+
+# ---------------- Table 3: per airport, both evaluation periods ----------------
+si = pd.read_csv(os.path.join(XS, "station_importance_summary.csv"))
+si = si[si.window == 0]
+# check: the pooled values reproduce permutation_importance.py exactly
+chk = si[(si.station == "all") & si.kind.isin(["group", "time"])].merge(
+    pi, on=["lead", "split", "model", "variable"], suffixes=("", "_pi"))
+assert len(chk) == len(pi) and (chk.drop_mean - chk.drop_mean_pi).abs().max() < 1e-9
+
+
+def ds(var, L, st, split, model="ensemble"):
+    q = si[(si.variable == var) & (si.lead == L) & (si.station == st) & (si.split == split)]
+    if model == "min":
+        return q[q.model.isin(SEEDS)].drop_mean.min()
+    r = q[q.model == model]
+    assert len(r) == 1
+    return float(r.drop_mean.iloc[0])
+
+
+def f2(x):
+    return f"{x:.2f}".replace("0.", ".").replace("-.", "$-$.")
+
+
+T3 = [("G3 Thermodynamic, 0\\,h", "G3 thermodynamic profile", 0, "ensemble"),
+      ("G4 Moisture, micro., 0\\,h", "G4 moisture / microphysics", 0, "ensemble"),
+      ("G1 Wind, 6\\,h (min.\\ seed)", "G1 wind", 6, "min"),
+      ("G5 all cells, 6\\,h", "G5 sea surface", 6, "ensemble"),
+      ("G5 land cells, 6\\,h", "G5 sea surface: land cells", 6, "ensemble"),
+      ("G5 sea cells, 6\\,h", "G5 sea surface: sea cells", 6, "ensemble")]
+print("\n% Table 3 rows (Cork test/val, Knock test/val)")
+for lab, var, L, model in T3:
+    print(f"{lab:<30} & " + " & ".join(f"{f2(ds(var, L, st, 'testing', model))}/{f2(ds(var, L, st, 'validation', model))}"
+                                         for st in APT) + r" \\")
+print("fog cases test/val:", {st: [int(si[(si.station == st) & (si.split == sp) & (si.lead == 6)].n_fog.iloc[0])
+                                  for sp in ["testing", "validation"]] for st in APT})
+print("share of |IG| within 100 km / over land:", {k: tuple(round(x, 2) for x in v) for k, v in share.items()})
+print("area within 100 km:", {st: round((km_grid(st)[2] <= 100).mean(), 3) for st in APT})
+ag = pd.read_csv(os.path.join(XS, "spatial_seed_agreement.csv"))
+print("seed agreement (fog cases), mean r:\n",
+      ag[ag.cases == "fog"].groupby(["method", "part", "lead"]).r.mean().unstack().round(2))
 
 # ---------------- numbers quoted in the text ----------------
 seeds = pi[pi.model.isin(SEEDS)]
@@ -159,4 +238,4 @@ print("r(validation, test) all:", round(r_all, 3), "n", len(p))
 e = p[p.model == "ensemble"]; print("r ensemble:", round(np.corrcoef(e.testing, e.validation)[0, 1], 3))
 print("repeat sd median / max:", round(pi.drop_sd.median(), 3), round(pi.drop_sd.max(), 3))
 print("min over seeds:\n", seeds.groupby(["split", "variable", "lead"]).drop_mean.min().unstack().round(3))
-print("saved figures: scheme, heatmap, seeds, times")
+print("saved figures: scheme, heatmap, seeds, times, spatial")
