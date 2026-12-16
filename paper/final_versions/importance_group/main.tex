@@ -1,0 +1,412 @@
+% =====================================================================================
+% IGARSS 2027 (Reykjavik, 11-16 July 2027) -- second paper: importance of FogNet's input
+% groups. DRAFT, 12 December 2026. Agreed with Soumya as a separate paper from
+% paper/igarss2027 (skill of FogNet against references). Written to stand on its own (Michela):
+% no result of paper 1 is used or cited, and shared data descriptions are worded differently.
+%
+% Format: official IGARSS 2027 LaTeX template (IEEEtran conference, A4, natbib + IEEEtranN).
+% Main content fills 4 pages; references go on page 5. Written in the third person.
+%
+% Numbers: permutation importance of the benchmark run Run_20261013_104853_re_evaluated
+% (permutation_importance/ and permutation_importance_12h/, importance_summary.csv),
+% 3 seeds + ensemble, 5 shuffles, fog at the label time, validation 2018/2020, test 2022.
+% Per-airport importance, land/sea split of G5 and integrated-gradient/occlusion maps:
+% xai_station_spatial/ of the same run (xai_station_spatial.py, 11-12 December 2026).
+% Figures: python paper/igarss2027_importance/make_figures.py (from the repository root).
+% \todo{...} marks items still open.
+% =====================================================================================
+\documentclass[conference,a4paper]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[hidelinks]{hyperref}
+\usepackage[cmex10]{amsmath}
+\usepackage{amssymb,amsfonts}
+\interdisplaylinepenalty=2500
+\usepackage{dblfloatfix}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage[numbers,compress]{natbib}
+\usepackage{xcolor}
+\usepackage{url}
+
+% Drafting helper (remove before submission)
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\begin{document}
+
+\title{What Drives Deep-Learning Fog Forecasts at Irish Airports? Permutation Importance of
+FogNet's Physical Predictor Groups
+\thanks{This work received funding from Met \'Eireann, Ireland's National Meteorological Service,
+through its Weather and Climate Research Programme under Grant Aid Agreement
+No.~2023-28\_University College Dublin. ERA5 data are provided by the Copernicus Climate Change Service; METAR data by the Iowa
+Environmental Mesonet, Iowa State University.}
+}
+
+% Author order must match the submission system.
+\author{\IEEEauthorblockN{Debjit Majumder$^{1}$, Kyle Lee$^{2}$, Soumyabrata Dev$^{3}$,
+                          Michela Bertolotto$^{1}$}
+\IEEEauthorblockA{$^{1}$University College Dublin, Ireland\\
+                  $^{2}$Met \'Eireann, Dublin, Ireland\\
+                  $^{3}$Trinity College Dublin, Ireland}
+}
+
+\maketitle
+
+% ----------------------------------------------------------------------------------------
+\begin{abstract}
+Deep fog-forecasting networks are often built around physically grouped inputs, in the
+expectation that the groups they rely on can be interpreted physically. This paper tests that
+expectation for FogNet, a multiscale 3D convolutional network trained on ERA5 reanalysis to
+diagnose and forecast fog at Cork and Knock airports, Ireland, from 0 to 24\,h. Five predictor
+groups and three input times are permuted for three independently trained models and their
+ensemble, and integrated gradients map where the evidence lies. The issue-time state carries almost all of the skill, and the state 6--12\,h
+earlier becomes essential at 6--12\,h. Wind is the only group every model uses up to 12\,h. For
+near-surface saturation, equally skilful models rely on different, redundant groups while looking
+at the same places, so the importance of one model is not a property of the physics. The
+``sea-surface'' group acts mainly through land temperature at the inland airport.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Fog, explainable AI, permutation importance, deep learning, ERA5 reanalysis
+\end{IEEEkeywords}
+
+% ----------------------------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+
+Fog disrupts aviation and forms through radiative cooling, advection, turbulence and microphysics
+acting below the resolution of numerical weather prediction (NWP) models \cite{gultepe2007}. Deep
+networks can forecast it from gridded fields, but forecasters will trust them only if the
+information they use is physically sensible and stable \cite{mcgovern2019}. FogNet
+\cite{kamangir2021fognet} addresses this by design: its 3D convolutional branches process five
+groups of physically related predictors. Whether a trained network relies on these groups as
+their names suggest is rarely tested. This paper trains FogNet on ERA5 reanalysis
+\cite{hersbach2020era5} for two Irish airports and asks which groups and input times the models
+use, where they find the evidence, and whether the answer reflects the atmosphere or one trained
+model.
+
+\subsection{Related work}
+Permutation importance measures the loss of skill when one input is shuffled across samples
+\cite{breiman2001} and is widely used in meteorology \cite{mcgovern2019}. Shuffling one of
+several correlated inputs creates unrealistic combinations \cite{hooker2021,strobl2008}, many
+models can fit the data equally well while relying on different variables \cite{fisher2019}, and
+attribution maps of gridded inputs depend on the method \cite{mamalakis2022}. For FogNet, XAI
+results depend on how its correlated rasters are grouped \cite{krell2023aggregation}; ablations
+showed that its physical grouping improves skill \cite{kamangir2022importance}, and its successor
+added physics-informed explanations \cite{kamangir2024fognetv2}. These studies used NWP forecasts
+at one coastal site and one trained model per configuration; how importance varies across lead
+times and independently trained models has not been examined.
+
+\subsection{Contributions of the paper}
+\begin{itemize}
+    \item Permutation importance of FogNet's five groups and three input times at 0--24\,h, for
+    three independently trained models and their ensemble, per airport and on validation and test
+    years, with integrated-gradient maps of where the evidence lies.
+    \item Evidence that equally skilful models rely on different, redundant groups, and the
+    information that every model uses.
+    \item Open code\footnote{\url{https://github.com/AstrixDj13/Fog_Forecasting_AIMSIR}
+    \todo{make the repository public before submission}.}.
+\end{itemize}
+
+% ----------------------------------------------------------------------------------------
+\section{Data and Model}
+\label{sec:data}
+
+ERA5 predictors are taken every 6\,h for 2011--2022 on the N320 grid (about 31\,km). A
+32\,$\times$\,32 patch of 3.4$^\circ$\,$\times$\,5.6$^\circ$ (about 384\,km) is centred on Cork
+(EICK) and on Knock (EIKN). Twenty-five ERA5 fields and ten derived quantities form 35 predictors
+in five groups (Table~\ref{tab:groups}); friction velocity, turbulent kinetic energy and model
+visibility have no ERA5 counterpart and are omitted. Each group holds its predictors at the issue
+time $t$ and 6 and 12\,h before it (105 channels).
+
+A label time is fog if a METAR report \cite{iem_asos} within $\pm$30\,min has visibility below
+1000\,m, a fog or mist code and wind below 15\,kt. Inputs at $t$ are paired with labels at
+$t+\ell$, $\ell = 0$ (diagnosis), 6, 12 and 24\,h. Both airports are pooled; 2011--2017, 2019 and
+2021 are used for training, 2018 and 2020 for validation (244 fog cases at 24\,h) and 2022 for
+testing (96 fog cases). The label time 06\,UTC holds 41\% of Cork's and 64\% of Knock's training
+fog cases.
+
+FogNet, re-implemented in PyTorch, processes each group with variable- and spatial-wise dense
+blocks with attention and fuses them with dilated 3D convolutions. Three models per lead time are
+trained with the published hyperparameters and different seeds; the ensemble averages their
+probabilities, and a threshold maximising HSS \cite{jolliffe2012} on the training years is kept
+fixed. The ensemble's test HSS is 0.396, 0.369, 0.222 and 0.171 at 0, 6, 12 and 24\,h (validation
+0.454, 0.337, 0.276 and 0.175); single models are within 0.06.
+
+% Defined here so that it is placed on page 2, not page 1 (page 1 holds text only).
+\begin{table}[!t]
+\centering
+\caption{FogNet's predictor groups from ERA5, each at $t-12$\,h, $t-6$\,h and $t$; levels
+1000, 925, 850 and 700\,hPa. RH on levels is computed from $T$ and $q$ on each level. ``SST'' is
+skin temperature, i.e.\ land temperature over land.}
+\label{tab:groups}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llc}
+\toprule
+Group & Predictors & $n$ \\
+\midrule
+G1 Wind              & $u$, $v$ at 10\,m and on levels                        & 10 \\
+G2 Humidity (levels) & specific humidity on levels                           & 4 \\
+G3 Thermodynamic     & $T$, $T_d$, RH at 2\,m; $T$, RH on levels             & 11 \\
+G4 Moisture, micro.  & $q$ at 2\,m, $T-T_d$, $T_{\mathrm{LCL}}$, $w$ on levels & 7 \\
+G5 Sea surface       & SST, $T_d-$SST, $T-$SST                               & 3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+% ----------------------------------------------------------------------------------------
+\section{Permutation Importance}
+\label{sec:method}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{scheme}
+\caption{Input tensor of FogNet (number of predictors per group in brackets) and the two
+permutation schemes: one group at all three input times (dashed), or all groups at one input
+time (dotted), is shuffled across samples of the same airport.}
+\label{fig:scheme}
+\end{figure}
+
+For a trained model with fixed threshold, the importance of an input block $g$ is
+\begin{equation}
+I_g = \mathrm{HSS}(\mathbf{X}) - \frac{1}{R}\sum_{r=1}^{R}\mathrm{HSS}\big(\mathbf{X}_{\pi_r(g)}\big),
+\end{equation}
+where $\mathbf{X}_{\pi_r(g)}$ is the input with block $g$ replaced, sample by sample, by the block
+of a randomly drawn other sample, and $R=5$ shuffles are averaged \cite{breiman2001}. Two kinds of
+block are used (Fig.~\ref{fig:scheme}). A group block holds all predictors of one group at all
+three input times; shuffling it removes the group's information while keeping the spatial and
+temporal structure of each field. A time block holds all 35 predictors at one input time. To keep
+each airport's climatology and geography, samples are shuffled only among samples of the same
+airport. All three models see the same shuffles, so the ensemble is scored on the averaged
+probabilities with its own threshold. Importance is computed on the validation and test years,
+for every model and lead time, for both airports pooled and for each separately; nothing is
+retrained. The spread over the five shuffles is small (median standard deviation 0.014, maximum
+0.054). To test whether the sea-surface group acts through the sea or the land, it is also
+shuffled over the sea cells only and over the land cells only. The land--sea mask is taken from
+the data, as the cells whose skin temperature changes by more than 1\,K on average in 12\,h, and
+agrees with the coastline on 94--96\% of cells.
+
+Where the evidence lies is mapped with integrated gradients (IG) \cite{sundararajan2017}: the
+gradient of the fog probability, integrated along the straight path from the training-mean input
+to the sample, times the input anomaly, summed over the 105 channels of each grid cell. The
+attributions of a sample add up to its fog probability minus that of the mean input (median error
+below 0.001). Maps are averaged over the fog cases of the validation and test years (189 at Cork,
+149 at Knock) and checked with occlusion \cite{zeiler2014}, which sets windows of 8\,$\times$\,8
+cells of all inputs to the training mean.
+
+Because the groups are physically related, permutation creates inputs that never occur, for
+example a saturated surface under a dry, cloud-free profile; the model's response to them
+measures its reliance on a group, not the group's physical value \cite{hooker2021}. FogNet's own
+grouping limits the problem, since the most strongly correlated fields, the levels and times of
+one variable, are shuffled together \cite{krell2023aggregation}.
+
+% ----------------------------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{heatmap}
+\caption{Drop in HSS of the FogNet ensemble when one predictor group (top) or all predictors at
+one input time (bottom) are shuffled, on (a) the test and (b) the validation years.}
+\label{fig:heatmap}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{seeds}
+\caption{Drop in test HSS when each predictor group is shuffled, for the three single models and
+their ensemble (bars: standard deviation over five shuffles). The ensemble's unshuffled HSS is
+given above each panel.}
+\label{fig:seeds}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{times}
+\caption{Drop in HSS of the ensemble when all predictors at one input time are shuffled (solid:
+test; dashed: validation; shading: range of the three single models on test). Dotted: the
+unshuffled test HSS.}
+\label{fig:times}
+\end{figure}
+
+\subsection{Input times}
+Fig.~\ref{fig:heatmap} (bottom) and Fig.~\ref{fig:times} show how the models use time. Shuffling
+the inputs at the issue time removes almost all of the skill at every lead time: the ensemble's
+test HSS drops by 0.383, 0.365, 0.208 and 0.152 at 0, 6, 12 and 24\,h, leaving at most 0.02. The
+dotted line of the unshuffled HSS and the curve of this drop nearly coincide. No model can
+forecast from the earlier inputs alone.
+
+The earlier inputs matter in a way that depends on lead time. For diagnosis, shuffling the inputs
+12\,h earlier changes nothing ($-0.010$ on test, 0.014 on validation): fog now is recognised from
+the state now. At 6\,h, shuffling either earlier time costs about 0.20, more than half of the
+skill, and at 12\,h the inputs 12\,h earlier remain essential (0.161 on test, 0.209 on validation)
+while those 6\,h earlier matter less (0.074 and 0.093). At 24\,h both decline. The drops are far
+from additive: at 6\,h the three time drops sum to 0.77, twice the HSS of 0.37. The network
+therefore uses combinations of the input times, i.e.\ how the fields evolve over the 12\,h before
+the issue time, rather than three independent snapshots, and any one missing time breaks that
+signal.
+
+\subsection{Predictor groups}
+The ensemble's group importance (Fig.~\ref{fig:heatmap}, top) changes with lead time. For
+diagnosis, the thermodynamic profile (0.29) and the moisture group (0.14) dominate, both of which
+describe near-surface saturation. At 6\,h, four groups matter: moisture (0.19), wind (0.16), sea
+surface (0.15) and the thermodynamic profile (0.07). At 12 and 24\,h, only wind (0.08 at 12\,h) and
+the sea surface (0.05 at 24\,h) exceed 0.04 on test. Humidity on pressure levels (G2) hardly
+matters: its drop for the ensemble stays below 0.04 on test and at most 0.05 on validation.
+
+The single models tell a different story (Fig.~\ref{fig:seeds}). For diagnosis, seed~1 loses 0.40
+when the moisture group is shuffled and nothing when the thermodynamic profile is shuffled
+($-0.02$), whereas seeds~2 and~3 lose 0.34 and 0.36 for the thermodynamic profile and only 0.04
+and 0.03 for moisture. The same split appears on the validation years (0.43 against $-0.01$ for
+seed~1; 0.36 and 0.35 against 0.05 and 0.03 for seeds~2 and~3), so it is a property of the trained
+models, not of the test year. All three models have similar skill (test HSS 0.425, 0.393 and
+0.394). The split persists at 6\,h, where seed~1 relies on moisture (0.27) and hardly on the sea
+surface (0.01), while seeds~2 and~3 rely on the sea surface (0.18 and 0.15) and the thermodynamic
+profile (0.09) and little on moisture (0.04). The ensemble's importance is therefore an average of
+two strategies, and its moderate values for G3, G4 and G5 hide strong but model-specific reliance.
+
+\begin{table}[t]
+\centering
+\caption{Smallest drop in HSS over the three single models (test / validation). Bold: at least
+0.04 on both before rounding, i.e.\ information every model relies on.}
+\label{tab:robust}
+\small
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lcccc}
+\toprule
+Block & 0\,h & 6\,h & 12\,h & 24\,h \\
+\midrule
+G1 Wind             & \textbf{.07/.06} & \textbf{.13/.12} & \textbf{.05/.10} & $-$.02/.02 \\
+G2 Humidity (lev.)  & $-$.01/.00 & .01/.02 & $-$.03/.00 & $-$.01/.00 \\
+G3 Thermodynamic    & $-$.02/$-$.01 & .02/.02 & $-$.01/.00 & .02/.03 \\
+G4 Moisture, micro. & .03/.03 & .04/.05 & $-$.01/.00 & $-$.02/.00 \\
+G5 Sea surface      & $-$.02/.00 & .01/.02 & $-$.01/$-$.01 & .02/.01 \\
+\midrule
+Inputs at $t$       & \textbf{.38/.43} & \textbf{.32/.35} & \textbf{.14/.23} & \textbf{.12/.13} \\
+Inputs at $t-6$\,h  & .01/.04 & \textbf{.17/.13} & \textbf{.04/.06} & .01/.02 \\
+Inputs at $t-12$\,h & .00/$-$.01 & \textbf{.14/.13} & \textbf{.10/.16} & .04/.07 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:robust} isolates what every model needs: the smallest drop over the three models.
+Among the groups, only wind passes the threshold of 0.04 on both evaluation periods, at 0, 6 and
+12\,h, with the smallest drop at 6\,h still 0.13 on test and 0.12 on validation. No other group
+reaches it at any lead time, although each of G3, G4 and G5 costs at least one model 0.14 or more
+somewhere between 0 and 24\,h. Among the input times, the issue time is needed at every lead time,
+and the inputs 6 and 12\,h earlier at 6 and 12\,h (at 24\,h the input 12\,h earlier just misses the
+threshold on test, 0.040 against 0.07 on validation).
+
+\subsection{Stability across years and airports}
+Importance is reproducible across evaluation periods: over all 128 combinations of model, lead
+time and input block, the test and validation drops correlate with $r = 0.96$ (0.93 for the
+ensemble alone). Differences between models are thus far larger than differences between years.
+
+\begin{table}[t]
+\centering
+\caption{Drop in HSS per airport, test / validation (fog cases: Cork 41/148, Knock 55/94).
+Ensemble, except for wind: smallest drop over the three models. G5 shuffled over all cells, or
+over its land or sea cells only.}
+\label{tab:airports}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcc}
+\toprule
+Block & Cork & Knock \\
+\midrule
+G3 Thermodynamic, 0\,h        & .31/.27 & .27/.26 \\
+G4 Moisture, micro., 0\,h     & .15/.14 & .13/.17 \\
+G1 Wind, 6\,h (min.\ model)   & .10/.13 & .09/.09 \\
+\midrule
+G5 all cells, 6\,h            & .11/.07 & .18/.14 \\
+G5 land cells, 6\,h           & .05/.03 & .13/.11 \\
+G5 sea cells, 6\,h            & .05/.02 & .05/.04 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The findings hold at each airport (Table~\ref{tab:airports}). For diagnosis both airports depend
+on the thermodynamic profile and the moisture group, and the split between seed~1 and seeds~2
+and~3 appears at each airport separately. Every model needs wind at both airports at 6\,h, with
+smallest drops of at least 0.09. Differences between the airports that appear in one period only,
+such as a stronger use of the moisture groups at Knock at 6\,h in 2022, are not interpreted, given
+41 and 55 test fog cases. The sea-surface group splits clearly at Knock: shuffling its land cells
+costs 0.13 (0.11 on validation), its sea cells 0.05 (0.04). At Cork both halves cost about 0.05 on
+test and at most 0.03 on validation. The two halves add up roughly to the whole group.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{spatial}
+\caption{Integrated gradients of the ensemble's fog probability, averaged over the fog cases of
+the validation and test years and summed over all inputs, each map scaled by its maximum. Black
+line: coast; dashed: 100\,km around the airport (star); percentage: share of the absolute
+attribution inside that circle, which covers 20\% of the domain.}
+\label{fig:spatial}
+\end{figure}
+
+\subsection{Where the evidence lies}
+For diagnosis the attribution concentrates over land near the airport (Fig.~\ref{fig:spatial}):
+the 100\,km circle, a fifth of the domain, holds 34--35\% of it. At 6\,h it spreads over the whole
+domain, including the surrounding sea, and the circle holds only 24--25\%, close to its area.
+Occlusion shows the same contrast: blanking a window near the airport lowers the fog probability
+of fog cases, relative to non-fog cases, 1.6 times as much as a window farther away at 0\,h, but
+only 1.05--1.07 times as much at 6\,h. At 12\,h
+the attribution returns towards the land (31--33\% in the circle). Land is weighted beyond its
+area at both airports: at Knock 60--81\% of the attribution lies on the 49\% of the domain that is
+land, at Cork 32--49\% on 31\%. The single models' total maps agree closely for diagnosis
+($r=0.86$--0.87 between seeds) although they rely on different groups; their wind maps agree at
+every lead time ($r = 0.69$--0.95), their maps of the moisture group do not ($r \le 0.34$).
+
+% ----------------------------------------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+
+The groups the models trade against each other overlap: G3 holds the 2\,m temperature, dew point
+and relative humidity, G4 the dew-point depression, specific humidity and lifted-condensation-level
+temperature. Both describe how close the surface air is to saturation, and a model can extract this
+from either; shuffling the group it uses costs 0.3--0.4, the other almost nothing. This is the set
+of almost equally accurate models with different reliance described in \cite{fisher2019}, and the
+models differ in which saturation variable they read, not where. Importance from a single network
+would have named either group as the key to fog; the minimum over several models
+separates necessary from merely used information.
+
+The sea-surface group's ``SST'' is skin temperature, which over land falls on clear, calm nights.
+At inland Knock the group acts mainly through its land cells, and the 6\,h forecasts issued at
+00\,UTC verify at 06\,UTC, when most fog occurs: it carries nocturnal radiative cooling rather than
+the sea. At coastal Cork, land and sea contribute about equally.
+
+Wind, which every model uses up to 12\,h, controls the advection of moist air and the turbulent
+mixing that prevents radiation fog or lifts it into low cloud. Specific humidity on levels (G2) is hardly used, probably because G3 holds relative humidity
+on the same levels, which measures closeness to saturation directly.
+
+Permutation measures the reliance of fixed models on inputs made mutually inconsistent
+\cite{hooker2021}; retraining without a group would measure its value. With 41 and 55 test fog
+cases per airport, results at 12--24\,h and differences between airports are less certain, and
+attribution maps depend on the method and baseline \cite{mamalakis2022}, hence the occlusion check.
+
+% ----------------------------------------------------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+
+FogNet trained on ERA5 recognises fog from the issue-time state near the airport and forecasts it
+from the evolution of the whole domain over the previous 12\,h. Wind is the only group every model
+relies on up to 12\,h. Equally skilful models read the saturation signal from different, redundant
+groups, so physical interpretation should rest on several models; at the inland airport the
+``sea-surface'' group mainly carries land temperature.
+
+% ----------------------------------------------------------------------------------------
+%\section*{Acknowledgment}
+%ERA5 data are provided by the Copernicus Climate Change Service; METAR data by the Iowa
+Environmental Mesonet, Iowa State University.
+
+% References do not count towards the 4 pages.
+\small
+\bibliographystyle{IEEEtranN}
+\bibliography{refs}
+
+\end{document}

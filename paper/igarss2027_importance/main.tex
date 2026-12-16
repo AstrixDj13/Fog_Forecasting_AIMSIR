@@ -138,7 +138,8 @@ fixed. The ensemble's test HSS is 0.396, 0.369, 0.222 and 0.171 at 0, 6, 12 and 
 \begin{table}[!t]
 \centering
 \caption{FogNet's predictor groups from ERA5, each at $t-12$\,h, $t-6$\,h and $t$; levels
-1000, 925, 850 and 700\,hPa. ``SST'' is skin temperature, i.e.\ land temperature over land.}
+1000, 925, 850 and 700\,hPa. RH on levels is computed from $T$ and $q$ on each level. ``SST'' is
+skin temperature, i.e.\ land temperature over land.}
 \label{tab:groups}
 \small
 \setlength{\tabcolsep}{3pt}
@@ -379,8 +380,8 @@ At inland Knock the group acts mainly through its land cells, and the 6\,h forec
 the sea. At coastal Cork, land and sea contribute about equally.
 
 Wind, which every model uses up to 12\,h, controls the advection of moist air and the turbulent
-mixing that prevents radiation fog or lifts it into low cloud. Humidity on levels is hardly used, probably because relative humidity on the
-same levels in G3 is closer to saturation.
+mixing that prevents radiation fog or lifts it into low cloud. Specific humidity on levels (G2) is hardly used, probably because G3 holds relative humidity
+on the same levels, which measures closeness to saturation directly.
 
 Permutation measures the reliance of fixed models on inputs made mutually inconsistent
 \cite{hooker2021}; retraining without a group would measure its value. With 41 and 55 test fog
